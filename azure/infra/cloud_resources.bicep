@@ -1,16 +1,6 @@
-metadata description = 'Cloud resources for the LoRa HAB ground station: IoT Hub, Azure SQL (Entra-only), and a Flex Consumption Python Function App.'
+metadata description = 'Cloud resources for the LoRa HAB ground station: IoT Hub, Table Storage for telemetry, and a Flex Consumption Python Function App.'
 
 targetScope = 'resourceGroup'
-
-type sqlEntraAdminType = {
-  @description('Login name shown in SQL, e.g. the admin user principal name (you@nebraska.edu).')
-  login: string
-
-  @description('Microsoft Entra object ID of the admin user, group, or app.')
-  objectId: string
-
-  principalType: 'User' | 'Group' | 'Application'
-}
 
 type deviceIdsType = {
   @description('IoT Hub device ID for the ESP32 LoRa ground station (the only device with internet access).')
@@ -23,10 +13,7 @@ type deviceIdsType = {
 @description('Azure region. The Azure for Students subscription restricts allowed regions (westus is allowed).')
 param location string = resourceGroup().location
 
-@description('Region for Azure SQL. Separate from `location` because some allowed regions (e.g. westus) restrict new SQL servers.')
-param sqlLocation string = location
-
-@description('Lowercase alphanumeric prefix for resource names. IoT Hub, SQL server, Function App, and storage names must be globally unique, so change this if a deployment reports a name conflict.')
+@description('Lowercase alphanumeric prefix for resource names. IoT Hub, Function App, and storage names must be globally unique, so change this if a deployment reports a name conflict.')
 @minLength(3)
 @maxLength(10)
 param projectName string = 'lorags'
@@ -38,11 +25,8 @@ param projectName string = 'lorags'
 ])
 param iotHubSku string = 'F1'
 
-@description('Microsoft Entra principal that administers the Azure SQL server (SQL auth is disabled).')
-param sqlAdmin sqlEntraAdminType
-
-@description('Optional public IPv4 address allowed through the SQL firewall, e.g. the machine running the matplotlib web app.')
-param clientIpAddress string = ''
+@description('Optional Entra user object ID granted read access to the telemetry table (e.g. you, for the matplotlib web app). Shared-key access is disabled.')
+param dataReaderObjectId string = ''
 
 param deviceIds deviceIdsType = {
   groundStation: 'ground-station-esp32'
@@ -58,11 +42,10 @@ param tags { *: string } = {
 
 var iotHubName = '${projectName}-iot'
 var iotConsumerGroupName = 'functions'
-var sqlServerName = '${projectName}-sql'
-var sqlDatabaseName = 'telemetry'
 var functionAppName = '${projectName}-func'
 var storageAccountName = '${projectName}st'
 var deploymentContainerName = 'app-package'
+var telemetryTableName = 'Telemetry'
 
 var roleIds = {
   iotHubDataContributor: '4fc6c259-987e-4a07-842e-c321cc9d413f'
@@ -70,6 +53,7 @@ var roleIds = {
   storageBlobDataOwner: 'b7e6dc6d-f1e8-4753-8033-0f276bb0955b'
   storageQueueDataContributor: '974c5e8b-45b9-4653-ba55-5f855dd0fb88'
   storageTableDataContributor: '0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3'
+  storageTableDataReader: '76199698-9eea-4c19-bc75-cec21354c6b6'
 }
 
 resource logAnalytics 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
@@ -135,63 +119,6 @@ resource iotConsumerGroup 'Microsoft.Devices/IotHubs/eventHubEndpoints/ConsumerG
 var iotServiceKey = filter(iotHub.listkeys().value, rule => rule.keyName == 'service')[0].primaryKey
 var iotEventsConnectionString = 'Endpoint=${iotHub.properties.eventHubEndpoints.events.endpoint};SharedAccessKeyName=service;SharedAccessKey=${iotServiceKey};EntityPath=${iotHub.properties.eventHubEndpoints.events.path}'
 
-resource sqlServer 'Microsoft.Sql/servers@2023-08-01' = {
-  name: sqlServerName
-  location: sqlLocation
-  tags: tags
-  properties: {
-    minimalTlsVersion: '1.2'
-    publicNetworkAccess: 'Enabled'
-    administrators: {
-      administratorType: 'ActiveDirectory'
-      azureADOnlyAuthentication: true
-      login: sqlAdmin.login
-      sid: sqlAdmin.objectId
-      principalType: sqlAdmin.principalType
-      tenantId: tenant().tenantId
-    }
-  }
-
-  // Flex Consumption apps have no fixed outbound IPs without a VNet, so allow Azure services.
-  resource allowAzureServices 'firewallRules' = {
-    name: 'AllowAllWindowsAzureIps'
-    properties: {
-      startIpAddress: '0.0.0.0'
-      endIpAddress: '0.0.0.0'
-    }
-  }
-
-  resource allowClientIp 'firewallRules' = if (!empty(clientIpAddress)) {
-    name: 'AllowClientIp'
-    properties: {
-      startIpAddress: clientIpAddress
-      endIpAddress: clientIpAddress
-    }
-  }
-
-  // Azure SQL free offer: serverless GP with a monthly free allowance; pauses instead of billing when exhausted.
-  resource database 'databases' = {
-    name: sqlDatabaseName
-    location: sqlLocation
-    tags: tags
-    sku: {
-      name: 'GP_S_Gen5_2'
-      tier: 'GeneralPurpose'
-      family: 'Gen5'
-      capacity: 2
-    }
-    properties: {
-      useFreeLimit: true
-      freeLimitExhaustionBehavior: 'AutoPause'
-      autoPauseDelay: 60
-      maxSizeBytes: 34359738368
-      requestedBackupStorageRedundancy: 'Local'
-      zoneRedundant: false
-      collation: 'SQL_Latin1_General_CP1_CI_AS'
-    }
-  }
-}
-
 resource storage 'Microsoft.Storage/storageAccounts@2024-01-01' = {
   name: storageAccountName
   location: location
@@ -213,6 +140,14 @@ resource storage 'Microsoft.Storage/storageAccounts@2024-01-01' = {
 
     resource deploymentContainer 'containers' = {
       name: deploymentContainerName
+    }
+  }
+
+  resource tableService 'tableServices' = {
+    name: 'default'
+
+    resource telemetryTable 'tables' = {
+      name: telemetryTableName
     }
   }
 }
@@ -286,8 +221,12 @@ resource functionApp 'Microsoft.Web/sites@2024-11-01' = {
           value: deviceIds.hab
         }
         {
-          name: 'SqlConnectionString'
-          value: 'Server=tcp:${sqlServer.properties.fullyQualifiedDomainName},1433;Initial Catalog=${sqlDatabaseName};Encrypt=True;TrustServerCertificate=False;Connection Timeout=60;Authentication=Active Directory Managed Identity;'
+          name: 'TELEMETRY_TABLE_ENDPOINT'
+          value: storage.properties.primaryEndpoints.table
+        }
+        {
+          name: 'TELEMETRY_TABLE_NAME'
+          value: telemetryTableName
         }
       ]
     }
@@ -313,6 +252,7 @@ resource functionApp 'Microsoft.Web/sites@2024-11-01' = {
   }
   dependsOn: [
     iotConsumerGroup
+    storage::tableService::telemetryTable
   ]
 }
 
@@ -355,11 +295,20 @@ resource functionIotHubRole 'Microsoft.Authorization/roleAssignments@2022-04-01'
   }
 }
 
+resource dataReaderTableRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!empty(dataReaderObjectId)) {
+  name: guid(storage.id, dataReaderObjectId, roleIds.storageTableDataReader)
+  scope: storage
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleIds.storageTableDataReader)
+    principalId: dataReaderObjectId
+    principalType: 'User'
+  }
+}
+
 output iotHubName string = iotHub.name
 output iotHubHostName string = iotHub.properties.hostName
 output functionAppName string = functionApp.name
 output functionAppHostName string = functionApp.properties.defaultHostName
-output sqlServerName string = sqlServer.name
-output sqlServerFqdn string = sqlServer.properties.fullyQualifiedDomainName
-output sqlDatabaseName string = sqlServer::database.name
+output telemetryTableEndpoint string = storage.properties.primaryEndpoints.table
+output telemetryTableName string = telemetryTableName
 output deviceIds deviceIdsType = deviceIds

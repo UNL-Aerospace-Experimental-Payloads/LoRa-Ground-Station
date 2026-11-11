@@ -22,11 +22,9 @@ concurrency:
 env:
   AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
   AZURE_LOCATION: ${{ vars.AZURE_LOCATION || 'westus' }}
-  SQL_LOCATION: ${{ vars.SQL_LOCATION || 'mexicocentral' }}
   PROJECT_NAME: ${{ vars.PROJECT_NAME || 'lorags' }}
   IOTHUB_SKU: ${{ vars.IOTHUB_SKU || 'F1' }}
-  SQL_ADMIN_LOGIN: ${{ vars.SQL_ADMIN_LOGIN }}
-  SQL_ADMIN_OBJECT_ID: ${{ vars.SQL_ADMIN_OBJECT_ID }}
+  DATA_READER_OBJECT_ID: ${{ vars.DATA_READER_OBJECT_ID }}
 
 jobs:
   infrastructure:

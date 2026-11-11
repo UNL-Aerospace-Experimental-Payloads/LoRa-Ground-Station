@@ -9,6 +9,7 @@
     "IOTHUB_HOSTNAME": "<hub>.azure-devices.net",
     "GROUND_STATION_DEVICE_ID": "ground-station-esp32",
     "HAB_DEVICE_ID": "hab-teensy41",
-    "SqlConnectionString": "Server=tcp:<server>.database.windows.net,1433;Initial Catalog=telemetry;Encrypt=True;Connection Timeout=60;Authentication=Active Directory Default;"
+    "TELEMETRY_TABLE_ENDPOINT": "https://<storage account>.table.core.windows.net/",
+    "TELEMETRY_TABLE_NAME": "Telemetry"
   }
 }

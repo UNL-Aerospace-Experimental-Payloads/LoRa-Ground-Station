@@ -2,17 +2,16 @@
 
 ```
 HAB (Teensy 4.1) --LoRa 915 MHz--> Ground station (ESP32) --MQTT--> IoT Hub
-IoT Hub --> Function: ingest_telemetry --> Azure SQL (dbo.Telemetry) --> matplotlib web app
+IoT Hub --> Function: ingest_telemetry --> Table Storage (Telemetry) --> matplotlib web app
 Web app / you --> Function: send_command --> IoT Hub direct method --> ESP32 --LoRa--> HAB
-Function: predict_landing (stub) reads recent HAB fixes from SQL
+Function: predict_landing (stub) reads recent HAB fixes from the Telemetry table
 ```
 
 | Path | Purpose |
 | --- | --- |
-| [infra/cloud_resources.bicep](infra/cloud_resources.bicep) | IoT Hub (F1), Azure SQL free serverless DB (Entra-only auth, in `SQL_LOCATION` because westus restricts new SQL servers), Flex Consumption Function App, storage, App Insights |
+| [infra/cloud_resources.bicep](infra/cloud_resources.bicep) | IoT Hub (F1), storage account with the `Telemetry` table, Flex Consumption Function App, App Insights |
 | [infra/cloud_resources.bicepparam](infra/cloud_resources.bicepparam) | Parameters, read from environment variables |
 | [functions/](functions/) | Python v2 Azure Functions |
-| [sql/schema.sql](sql/schema.sql) | Telemetry table + Function App database user |
 | [example.env](example.env) | Template for `azure/.env` |
 | [../.github/workflows/deploy.yaml](../.github/workflows/deploy.yaml) | CI/CD: Bicep, device registration, function publish |
 
@@ -26,13 +25,34 @@ Only the ESP32 has internet access, so it forwards HAB packets to IoT Hub. Two o
 `ingest_telemetry` stores `Source` from the JSON body, falling back to `hab` when the sending device is `HAB_DEVICE_ID`.
 Commands use a direct method (default name `relayToHab`) that the ESP32 firmware must handle and relay over LoRa.
 
+## Telemetry table
+
+| Column | Notes |
+| --- | --- |
+| `PartitionKey` | Source: `hab` or `ground` |
+| `RowKey` | `<9999999999999 - enqueued epoch ms>_<device id>_<sequence>`, so queries return newest first |
+| `EnqueuedTimeUtc`, `MessageTimestampUtc` | IoT Hub receive time; device timestamp from `ts` (if sent) |
+| `Latitude`, `Longitude`, `AltitudeM`, `TemperatureC`, `PressureHpa`, `Rssi`, `Snr` | Doubles; omitted when not sent |
+| `DeviceId`, `RawPayload` | Sending device and original JSON body |
+
+Reading it from the matplotlib app (requires `DATA_READER_OBJECT_ID` to be set to your object ID; shared keys are disabled):
+
+```python
+import pandas as pd
+from azure.data.tables import TableClient
+from azure.identity import DefaultAzureCredential
+
+table = TableClient(endpoint="https://loragsst.table.core.windows.net/", table_name="Telemetry", credential=DefaultAzureCredential())
+df = pd.DataFrame(table.query_entities("PartitionKey eq 'hab'")).sort_values("EnqueuedTimeUtc")
+```
+
 ## One-time setup
 
 1. **Free the F1 slot.** Only one F1 IoT Hub is allowed per subscription
 2. **Register resource providers.** The deployment identity only has resource-group access, so an Owner must enable these once per subscription:
 
    ```powershell
-   'Microsoft.Sql','Microsoft.Web','Microsoft.Devices','Microsoft.Storage','Microsoft.Insights','Microsoft.OperationalInsights','Microsoft.AlertsManagement' |
+   'Microsoft.Web','Microsoft.Devices','Microsoft.Storage','Microsoft.Insights','Microsoft.OperationalInsights','Microsoft.AlertsManagement' |
      ForEach-Object { az provider register -n $_ }
    ```
 
@@ -56,14 +76,8 @@ Commands use a direct method (default name `relayToHab`) that the ESP32 firmware
 
 4. **GitHub repo settings** (Settings > Secrets and variables > Actions):
    - Secrets: `AZURE_CLIENT_ID` (`az identity show -g $rg -n id-github-deploy --query clientId -o tsv`), `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`
-   - Variables: `AZURE_RESOURCE_GROUP`, `SQL_ADMIN_LOGIN`, `SQL_ADMIN_OBJECT_ID` (optional: `AZURE_LOCATION`, `SQL_LOCATION`, `PROJECT_NAME`, `IOTHUB_SKU`)
+   - Variables: `AZURE_RESOURCE_GROUP` (optional: `DATA_READER_OBJECT_ID` = your `az ad signed-in-user show --query id -o tsv`, `AZURE_LOCATION`, `PROJECT_NAME`, `IOTHUB_SKU`)
 5. **Deploy** by pushing to `main` or running the workflow manually.
-6. **Create the SQL schema** once, signed in with `az login` as the SQL admin (requires [go-sqlcmd](https://learn.microsoft.com/sql/tools/sqlcmd/go-sqlcmd-utility) and your IP allowed via `SQL_CLIENT_IP`):
-
-   ```powershell
-   sqlcmd -S <sqlServerFqdn> -d telemetry --authentication-method ActiveDirectoryDefault `
-     -i azure/sql/schema.sql -v FUNCTION_APP_NAME=<functionAppName>
-   ```
 
 ## Deploying from your machine
 
@@ -74,5 +88,5 @@ az deployment group create -g $env:AZURE_RESOURCE_GROUP -n cloud-resources --par
 
 ## Notes
 
-- The free SQL database auto-pauses when idle; the first query after a pause can take about a minute.
-- The IoT Hub built-in endpoint only supports SAS keys, so `IOTHUB_EVENTS_CONNECTION` contains the hub's `service` key. Everything else uses managed identity.
+- The IoT Hub built-in endpoint only supports SAS keys, so `IOTHUB_EVENTS_CONNECTION` contains the hub's `service` key. Everything else uses managed identity or Entra sign-in.
+- Azure SQL was dropped: westus and norwayeast block new SQL servers for this subscription, and the free SQL tier was only available in francecentral.
