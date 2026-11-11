@@ -1,0 +1,14 @@
+{
+  "IsEncrypted": false,
+  "Values": {
+    "FUNCTIONS_WORKER_RUNTIME": "python",
+    "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+    "IOTHUB_EVENTS_CONNECTION": "<az iot hub connection-string show -n <hub> --default-eventhub --policy-name service -o tsv>",
+    "IOTHUB_EVENTHUB_NAME": "<az iot hub show -n <hub> --query properties.eventHubEndpoints.events.path -o tsv>",
+    "IOTHUB_CONSUMER_GROUP": "$Default",
+    "IOTHUB_HOSTNAME": "<hub>.azure-devices.net",
+    "GROUND_STATION_DEVICE_ID": "ground-station-esp32",
+    "HAB_DEVICE_ID": "hab-teensy41",
+    "SqlConnectionString": "Server=tcp:<server>.database.windows.net,1433;Initial Catalog=telemetry;Encrypt=True;Connection Timeout=60;Authentication=Active Directory Default;"
+  }
+}

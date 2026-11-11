@@ -1,0 +1,104 @@
+name: Deploy Azure resources
+
+# Deploys azure/infra/cloud_resources.bicep, registers the IoT Hub devices, and publishes azure/functions.
+# One-time setup (OIDC identity, repo secrets/variables) is described in azure/README.md.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - azure/**
+      - .github/workflows/deploy.yaml
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-azure
+  cancel-in-progress: false
+
+env:
+  AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+  AZURE_LOCATION: ${{ vars.AZURE_LOCATION || 'westus' }}
+  PROJECT_NAME: ${{ vars.PROJECT_NAME || 'lorags' }}
+  IOTHUB_SKU: ${{ vars.IOTHUB_SKU || 'F1' }}
+  SQL_ADMIN_LOGIN: ${{ vars.SQL_ADMIN_LOGIN }}
+  SQL_ADMIN_OBJECT_ID: ${{ vars.SQL_ADMIN_OBJECT_ID }}
+
+jobs:
+  infrastructure:
+    name: Deploy infrastructure
+    runs-on: ubuntu-latest
+    outputs:
+      functionAppName: ${{ steps.deploy.outputs.functionAppName }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Ensure resource group exists
+        run: |
+          if [ "$(az group exists --name "$AZURE_RESOURCE_GROUP")" != "true" ]; then
+            az group create --name "$AZURE_RESOURCE_GROUP" --location "$AZURE_LOCATION" \
+              --tags project=LoRa-Ground-Station --output none
+          fi
+
+      - name: Deploy Bicep
+        id: deploy
+        run: |
+          outputs=$(az deployment group create \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --name cloud-resources \
+            --parameters azure/infra/cloud_resources.bicepparam \
+            --query properties.outputs --output json)
+          {
+            echo "functionAppName=$(jq -r '.functionAppName.value' <<< "$outputs")"
+            echo "iotHubName=$(jq -r '.iotHubName.value' <<< "$outputs")"
+            echo "groundStationDeviceId=$(jq -r '.deviceIds.value.groundStation' <<< "$outputs")"
+            echo "habDeviceId=$(jq -r '.deviceIds.value.hab' <<< "$outputs")"
+          } >> "$GITHUB_OUTPUT"
+
+      # Device identities are data-plane objects, so Bicep can't create them.
+      - name: Register IoT Hub devices
+        env:
+          IOTHUB_NAME: ${{ steps.deploy.outputs.iotHubName }}
+          DEVICE_IDS: ${{ steps.deploy.outputs.groundStationDeviceId }} ${{ steps.deploy.outputs.habDeviceId }}
+        run: |
+          az extension add --name azure-iot --upgrade --only-show-errors
+          for device in $DEVICE_IDS; do
+            if az iot hub device-identity show --hub-name "$IOTHUB_NAME" --device-id "$device" --output none 2>/dev/null; then
+              echo "Device '$device' already registered"
+            else
+              az iot hub device-identity create --hub-name "$IOTHUB_NAME" --device-id "$device" --output none
+              echo "Registered device '$device'"
+            fi
+          done
+
+  functions:
+    name: Deploy Function App
+    needs: infrastructure
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Deploy to Flex Consumption
+        uses: Azure/functions-action@v1
+        with:
+          app-name: ${{ needs.infrastructure.outputs.functionAppName }}
+          package: azure/functions
+          sku: flexconsumption
+          remote-build: true
