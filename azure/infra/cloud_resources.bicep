@@ -23,7 +23,7 @@ type deviceIdsType = {
 @description('Azure region. The Azure for Students subscription restricts allowed regions (westus is allowed).')
 param location string = resourceGroup().location
 
-@description('Short lowercase alphanumeric prefix used in resource names.')
+@description('Lowercase alphanumeric prefix for resource names. IoT Hub, SQL server, Function App, and storage names must be globally unique, so change this if a deployment reports a name conflict.')
 @minLength(3)
 @maxLength(10)
 param projectName string = 'lorags'
@@ -53,13 +53,12 @@ param tags { *: string } = {
   project: 'LoRa-Ground-Station'
 }
 
-var suffix = uniqueString(resourceGroup().id)
-var iotHubName = '${projectName}-iot-${suffix}'
+var iotHubName = '${projectName}-iot'
 var iotConsumerGroupName = 'functions'
-var sqlServerName = '${projectName}-sql-${suffix}'
+var sqlServerName = '${projectName}-sql'
 var sqlDatabaseName = 'telemetry'
-var functionAppName = '${projectName}-func-${suffix}'
-var storageAccountName = take('${projectName}st${suffix}', 24)
+var functionAppName = '${projectName}-func'
+var storageAccountName = '${projectName}st'
 var deploymentContainerName = 'app-package'
 
 var roleIds = {
@@ -71,7 +70,7 @@ var roleIds = {
 }
 
 resource logAnalytics 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
-  name: '${projectName}-log-${suffix}'
+  name: '${projectName}-log'
   location: location
   tags: tags
   properties: {
@@ -87,7 +86,7 @@ resource logAnalytics 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
 }
 
 resource appInsights 'Microsoft.Insights/components@2020-02-02' = {
-  name: '${projectName}-appi-${suffix}'
+  name: '${projectName}-appi'
   location: location
   tags: tags
   kind: 'web'
@@ -216,7 +215,7 @@ resource storage 'Microsoft.Storage/storageAccounts@2024-01-01' = {
 }
 
 resource functionPlan 'Microsoft.Web/serverfarms@2024-11-01' = {
-  name: '${projectName}-plan-${suffix}'
+  name: '${projectName}-plan'
   location: location
   tags: tags
   kind: 'functionapp'

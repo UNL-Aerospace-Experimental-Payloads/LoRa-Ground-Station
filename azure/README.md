@@ -29,15 +29,23 @@ Commands use a direct method (default name `relayToHab`) that the ESP32 firmware
 ## One-time setup
 
 1. **Free the F1 slot.** Only one F1 IoT Hub is allowed per subscription
-2. **Create a deployment identity for GitHub Actions** (a user-assigned identity avoids needing app-registration rights in the university tenant):
+2. **Register resource providers.** The deployment identity only has resource-group access, so an Owner must enable these once per subscription:
+
+   ```powershell
+   'Microsoft.Sql','Microsoft.Web','Microsoft.Devices','Microsoft.Storage','Microsoft.Insights','Microsoft.OperationalInsights','Microsoft.AlertsManagement' |
+     ForEach-Object { az provider register -n $_ }
+   ```
+
+3. **Create a deployment identity for GitHub Actions** (a user-assigned identity avoids needing app-registration rights in the university tenant):
 
    ```powershell
    $rg = "rg-lora-ground-station"
    az group create -n $rg -l westus
    az identity create -g $rg -n id-github-deploy
-   az identity federated-credential create -g $rg --identity-name id-github-deploy -n github-main `
+   # The org's OIDC subject includes immutable owner/repo IDs (copy it from an AADSTS700213 error if it changes).
+   az identity federated-credential create -g $rg --identity-name id-github-deploy -n github-main-ids `
      --issuer https://token.actions.githubusercontent.com `
-     --subject repo:UNL-Aerospace-Experimental-Payloads/LoRa-Ground-Station:ref:refs/heads/main `
+     --subject "repo:UNL-Aerospace-Experimental-Payloads@236658320/LoRa-Ground-Station@1454232747:ref:refs/heads/main" `
      --audiences api://AzureADTokenExchange
    $principalId = az identity show -g $rg -n id-github-deploy --query principalId -o tsv
    $rgId = az group show -n $rg --query id -o tsv
@@ -46,11 +54,11 @@ Commands use a direct method (default name `relayToHab`) that the ESP32 firmware
    az role assignment create --assignee-object-id $principalId --assignee-principal-type ServicePrincipal --role "Role Based Access Control Administrator" --scope $rgId
    ```
 
-3. **GitHub repo settings** (Settings > Secrets and variables > Actions):
+4. **GitHub repo settings** (Settings > Secrets and variables > Actions):
    - Secrets: `AZURE_CLIENT_ID` (`az identity show -g $rg -n id-github-deploy --query clientId -o tsv`), `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`
    - Variables: `AZURE_RESOURCE_GROUP`, `SQL_ADMIN_LOGIN`, `SQL_ADMIN_OBJECT_ID` (optional: `AZURE_LOCATION`, `PROJECT_NAME`, `IOTHUB_SKU`)
-4. **Deploy** by pushing to `main` or running the workflow manually.
-5. **Create the SQL schema** once, signed in with `az login` as the SQL admin (requires [go-sqlcmd](https://learn.microsoft.com/sql/tools/sqlcmd/go-sqlcmd-utility) and your IP allowed via `SQL_CLIENT_IP`):
+5. **Deploy** by pushing to `main` or running the workflow manually.
+6. **Create the SQL schema** once, signed in with `az login` as the SQL admin (requires [go-sqlcmd](https://learn.microsoft.com/sql/tools/sqlcmd/go-sqlcmd-utility) and your IP allowed via `SQL_CLIENT_IP`):
 
    ```powershell
    sqlcmd -S <sqlServerFqdn> -d telemetry --authentication-method ActiveDirectoryDefault `
