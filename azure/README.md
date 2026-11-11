@@ -9,7 +9,7 @@ Function: predict_landing (stub) reads recent HAB fixes from SQL
 
 | Path | Purpose |
 | --- | --- |
-| [infra/cloud_resources.bicep](infra/cloud_resources.bicep) | IoT Hub (F1), Azure SQL free serverless DB (Entra-only auth), Flex Consumption Function App, storage, App Insights |
+| [infra/cloud_resources.bicep](infra/cloud_resources.bicep) | IoT Hub (F1), Azure SQL free serverless DB (Entra-only auth, in `SQL_LOCATION` because westus restricts new SQL servers), Flex Consumption Function App, storage, App Insights |
 | [infra/cloud_resources.bicepparam](infra/cloud_resources.bicepparam) | Parameters, read from environment variables |
 | [functions/](functions/) | Python v2 Azure Functions |
 | [sql/schema.sql](sql/schema.sql) | Telemetry table + Function App database user |
@@ -56,7 +56,7 @@ Commands use a direct method (default name `relayToHab`) that the ESP32 firmware
 
 4. **GitHub repo settings** (Settings > Secrets and variables > Actions):
    - Secrets: `AZURE_CLIENT_ID` (`az identity show -g $rg -n id-github-deploy --query clientId -o tsv`), `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`
-   - Variables: `AZURE_RESOURCE_GROUP`, `SQL_ADMIN_LOGIN`, `SQL_ADMIN_OBJECT_ID` (optional: `AZURE_LOCATION`, `PROJECT_NAME`, `IOTHUB_SKU`)
+   - Variables: `AZURE_RESOURCE_GROUP`, `SQL_ADMIN_LOGIN`, `SQL_ADMIN_OBJECT_ID` (optional: `AZURE_LOCATION`, `SQL_LOCATION`, `PROJECT_NAME`, `IOTHUB_SKU`)
 5. **Deploy** by pushing to `main` or running the workflow manually.
 6. **Create the SQL schema** once, signed in with `az login` as the SQL admin (requires [go-sqlcmd](https://learn.microsoft.com/sql/tools/sqlcmd/go-sqlcmd-utility) and your IP allowed via `SQL_CLIENT_IP`):
 

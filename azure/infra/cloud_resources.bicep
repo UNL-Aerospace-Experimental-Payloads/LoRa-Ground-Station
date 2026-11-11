@@ -23,6 +23,9 @@ type deviceIdsType = {
 @description('Azure region. The Azure for Students subscription restricts allowed regions (westus is allowed).')
 param location string = resourceGroup().location
 
+@description('Region for Azure SQL. Separate from `location` because some allowed regions (e.g. westus) restrict new SQL servers.')
+param sqlLocation string = location
+
 @description('Lowercase alphanumeric prefix for resource names. IoT Hub, SQL server, Function App, and storage names must be globally unique, so change this if a deployment reports a name conflict.')
 @minLength(3)
 @maxLength(10)
@@ -134,7 +137,7 @@ var iotEventsConnectionString = 'Endpoint=${iotHub.properties.eventHubEndpoints.
 
 resource sqlServer 'Microsoft.Sql/servers@2023-08-01' = {
   name: sqlServerName
-  location: location
+  location: sqlLocation
   tags: tags
   properties: {
     minimalTlsVersion: '1.2'
@@ -169,7 +172,7 @@ resource sqlServer 'Microsoft.Sql/servers@2023-08-01' = {
   // Azure SQL free offer: serverless GP with a monthly free allowance; pauses instead of billing when exhausted.
   resource database 'databases' = {
     name: sqlDatabaseName
-    location: location
+    location: sqlLocation
     tags: tags
     sku: {
       name: 'GP_S_Gen5_2'

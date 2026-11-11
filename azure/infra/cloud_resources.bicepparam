@@ -2,6 +2,7 @@ using './cloud_resources.bicep'
 
 // Values come from environment variables (see azure/example.env) so the same file works locally and in GitHub Actions.
 param location = readEnvironmentVariable('AZURE_LOCATION', 'westus')
+param sqlLocation = readEnvironmentVariable('SQL_LOCATION', 'mexicocentral')
 param projectName = readEnvironmentVariable('PROJECT_NAME', 'lorags')
 param iotHubSku = readEnvironmentVariable('IOTHUB_SKU', 'F1')
 param clientIpAddress = readEnvironmentVariable('SQL_CLIENT_IP', '')
