@@ -222,6 +222,7 @@ __marimo__/
 
 # PlatformIO
 .pio
+include/secrets.h
 
 
 # VSCode
