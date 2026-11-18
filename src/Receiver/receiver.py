@@ -8,9 +8,12 @@ from dotenv import load_dotenv
 from azure.eventhub import EventHubConsumerClient
 
 BASE_DIR = Path(__file__).resolve().parent
+PROJECT_ROOT = BASE_DIR.parent.parent
 DB_PATH = BASE_DIR / "telemetry.db"
 
+# Load local directory .env if present, then fallback to project root .env
 load_dotenv(BASE_DIR / ".env")
+load_dotenv(PROJECT_ROOT / ".env")
 
 CONNECTION_STRING = os.getenv("EVENTHUB_CONNECTION_STRING", "")
 CONSUMER_GROUP = os.getenv("EVENTHUB_CONSUMER_GROUP", "dashboard")

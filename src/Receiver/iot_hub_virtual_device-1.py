@@ -23,8 +23,11 @@ from azure.iot.device import IoTHubDeviceClient, Message, MethodResponse
 
 
 def read_configuration():
-    """Read .env beside the script; existing environment variables take priority."""
-    load_dotenv(Path(__file__).resolve().with_name(".env"))
+    """Read .env beside the script or from project root; existing environment variables take priority."""
+    script_dir = Path(__file__).resolve().parent
+    project_root = script_dir.parent.parent
+    load_dotenv(script_dir / ".env")
+    load_dotenv(project_root / ".env")
     connection_string = os.getenv("IOTHUB_DEVICE_CONNECTION_STRING", "").strip()
     if not connection_string:
         raise SystemExit(

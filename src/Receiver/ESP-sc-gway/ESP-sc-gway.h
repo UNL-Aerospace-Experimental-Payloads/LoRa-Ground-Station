@@ -21,6 +21,14 @@
 //
 // ----------------------------------------------------------------------------------------
 
+#pragma once
+
+#include <stdint.h>
+
+#if __has_include(<Arduino.h>)
+#include <Arduino.h>
+#endif
+
 #define VERSION "V.5.3.3.H; 180825a"
 
 // This value of DEBUG determines whether some parts of code get compiled.
@@ -239,6 +247,9 @@
 // 2: Same as 1, but is nodes NOT in the nodes list below they are NOT
 //		forwarded or counted! (not yet fully implemented)
 #define TRUSTED_NODES 1
+#ifndef _TRUSTED_NODES
+#define _TRUSTED_NODES TRUSTED_NODES
+#endif
 #define TRUSTED_DECODE 1
 
 
@@ -259,7 +270,7 @@ struct wpas {
 //	the first line in te struct is reserved for WifiManager.
 //
 //!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-wpas wpa[] = {
+__attribute__((weak)) wpas wpa[] = {
 	{ "" , "" },							// Reserved for WiFi Manager
 	{"", ""}    // Configure Wi-Fi credentials outside the legacy sketch.
 };

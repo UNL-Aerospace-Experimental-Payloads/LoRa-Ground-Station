@@ -8,22 +8,34 @@ firmware built by this PlatformIO configuration.
 ## Configure and build
 
 1. Deploy the Azure resources as described in [`azure/README.md`](../../azure/README.md).
-   The deploy workflow registers the device identity; for a manual setup, run:
+   Azure deployment configuration (Subscription, Tenant, Client ID, Resource Group) is stored in GitHub Secrets & Variables to enable automated deployment via GitHub Actions.
+   The deploy workflow registers the device identities. For manual setup:
 
    ```powershell
    az iot hub device-identity create --hub-name $env:IOTHUB_NAME --device-id ground-station-esp32
    az iot hub device-identity connection-string show --hub-name $env:IOTHUB_NAME --device-id ground-station-esp32
    ```
 
-2. Copy `include/secrets.example.h` to `include/secrets.h` and set your Wi-Fi
-   SSID/password, IoT Hub hostname, device ID, and that device's primary key.
-   Do not put an IoT Hub service-policy key in the device firmware.
+2. Configure secrets using `.env` (recommended) or `include/secrets.h`:
+   - **Using `.env` (Recommended)**: Copy `.env.example` in the project root to `.env` and fill in:
+     - `WIFI_SSID` and `WIFI_PASSWORD`
+     - `GROUND_STATION_CONNECTION_STRING` (or discrete `IOTHUB_HOSTNAME`, `IOTHUB_DEVICE_ID`, `IOTHUB_DEVICE_KEY`)
+     PlatformIO automatically injects these definitions via `scripts/load_env.py` during build.
+   - **Using `include/secrets.h`**: Copy `include/secrets.example.h` to `include/secrets.h` and fill in the macros directly.
+
 3. Build and upload with PlatformIO:
 
    ```powershell
-   Copy-Item include\secrets.example.h include\secrets.h
+   # If you haven't yet, create your local .env
+   Copy-Item .env.example .env
+
+   # Build firmware
    pio run -e heltec_wifi_lora_32_v4
+
+   # Upload firmware to ESP32 (connect board via USB-C)
    pio run -e heltec_wifi_lora_32_v4 -t upload
+
+   # Monitor serial output (115200 baud)
    pio device monitor -b 115200
    ```
 

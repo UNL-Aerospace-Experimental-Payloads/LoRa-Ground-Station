@@ -21,6 +21,18 @@
 //
 // ----------------------------------------------------------------------------------------
 
+#pragma once
+
+#include <stdint.h>
+#include "ESP-sc-gway.h"
+
+#if __has_include(<Arduino.h>)
+#include <Arduino.h>
+#else
+#include <string>
+typedef std::string String;
+#endif
+
 // At this moment there is only one record written to the ESP8266
 // filesystem. We can add more info, whcich makes the gateway even more usable,
 // however for large data we should only append to the existing file used.
@@ -75,7 +87,8 @@ struct espGwayConfig {
 	
 	String ssid;				// SSID of the last connected WiFi Network
 	String pass;				// Password of WiFi network
-} gwayConfig;
+};
+__attribute__((weak)) struct espGwayConfig gwayConfig;
 
 // Define a log record to be written to the log file
 // Keep logfiles SHORT in name! to save memory

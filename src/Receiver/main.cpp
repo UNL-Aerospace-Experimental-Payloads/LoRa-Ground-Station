@@ -9,13 +9,25 @@
 #include <mbedtls/md.h>
 #include <time.h>
 
+#ifndef WIFI_SSID
 #if __has_include("secrets.h")
 #include "secrets.h"
-#else
+#endif
+#endif
+
+#ifndef WIFI_SSID
 #define WIFI_SSID ""
+#endif
+#ifndef WIFI_PASSWORD
 #define WIFI_PASSWORD ""
+#endif
+#ifndef IOTHUB_HOSTNAME
 #define IOTHUB_HOSTNAME ""
+#endif
+#ifndef IOTHUB_DEVICE_ID
 #define IOTHUB_DEVICE_ID "ground-station-esp32"
+#endif
+#ifndef IOTHUB_DEVICE_KEY
 #define IOTHUB_DEVICE_KEY ""
 #endif
 
@@ -73,7 +85,7 @@ Fdtom/DzMNU+MeKNhJ7jitralj41E6Vf8PlwUHBHQRFXGU7Aj64GxJUTFy8bJZ91
 pLiaWN0bfVKfjllDiIGknibVb63dDcY3fe0Dkhvld1927jyNxF1WW6LZZm6zNTfl
 MrY=
 -----END CERTIFICATE-----
-)";
+)PEM";
 
 void IRAM_ATTR onLoRaPacket() {
     packetReceived = true;
@@ -259,7 +271,7 @@ void setup() {
     Serial.println("\nTelemetry Titans LoRa receiver starting.");
 
     if (!WIFI_SSID[0] || !IOTHUB_HOSTNAME[0] || !IOTHUB_DEVICE_KEY[0]) {
-        Serial.println("Configure include/secrets.h to enable Wi-Fi and Azure forwarding.");
+        Serial.println("Configure .env or include/secrets.h to enable Wi-Fi and Azure forwarding.");
     } else {
         WiFi.mode(WIFI_STA);
         WiFi.setAutoReconnect(true);
@@ -268,7 +280,6 @@ void setup() {
     }
 
     SPI.begin(9, 11, 10, 8);
-    radio.setDio2AsRfSwitch(true);
     int state = radio.begin(
         LORA_FREQUENCY_MHZ, LORA_BANDWIDTH_KHZ, LORA_SPREADING_FACTOR,
         LORA_CODING_RATE, LORA_SYNC_WORD, 14, 8, 1.8);
@@ -277,6 +288,10 @@ void setup() {
         while (true) {
             delay(1000);
         }
+    }
+    state = radio.setDio2AsRfSwitch(true);
+    if (state != RADIOLIB_ERR_NONE) {
+        Serial.printf("Could not configure DIO2 as RF switch: %d\n", state);
     }
     state = radio.setCRC(2);
     if (state != RADIOLIB_ERR_NONE) {

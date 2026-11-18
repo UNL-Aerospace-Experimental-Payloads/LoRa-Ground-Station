@@ -21,6 +21,15 @@
 //
 // ------------------------------------------------------------------------------------
 
+#pragma once
+
+#include <stdint.h>
+#include "ESP-sc-gway.h"
+
+#if __has_include(<Arduino.h>)
+#include <Arduino.h>
+#endif
+
 #if _TRUSTED_NODES >= 1
 struct nodex {
 	uint32_t id;				// This is the LoRa ID (coded in 4 bytes uint32_t
@@ -28,7 +37,7 @@ struct nodex {
 };
 
 // Add all your named and trusted nodes to this list
-nodex nodes[] = {
+__attribute__((weak)) nodex nodes[] = {
 	{ 0x260116BD , "lora-34 PIR node" },						// F=0
 	{ 0x26011152 , "lora-35 temp+humi node" },					// F=0
 	{ 0x2601148C , "lora-36 test node"  },						// F=0
@@ -65,7 +74,7 @@ struct codex  {
 
 // Definition of all nodes that we want to decode locally on the gateway.
 //
-codex decodes[] = {
+__attribute__((weak)) codex decodes[] = {
 	{ 0x2601148C , "lora-36", 	// F=0
 		{ 0x54, 0x68, 0x69, 0x6E, 0x67, 0x73, 0x34, 0x55, 0x54, 0x68, 0x69, 0x6E, 0x67, 0x73, 0x34, 0x55 },
 		{ 0x02, 0x02, 0x04, 0x24, 0x00, 0x00, 0x00, 0x00, 0x54, 0x68, 0x69, 0x6E, 0x67, 0x73, 0x34, 0x55 } 
