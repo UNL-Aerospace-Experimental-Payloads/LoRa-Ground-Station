@@ -229,3 +229,6 @@ __marimo__/
 .vscode/c_cpp_properties.json
 .vscode/launch.json
 .vscode/ipch
+
+# Ground station credentials
+/include/secrets.h
