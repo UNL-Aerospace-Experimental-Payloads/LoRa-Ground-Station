@@ -56,6 +56,8 @@ constexpr uint8_t FEM_ENABLE_PIN = 2;
 constexpr uint32_t TRUSTED_EPOCH_MINIMUM = 1700000000U;
 constexpr uint32_t ERROR_LOG_INTERVAL_MS = 30000;
 constexpr uint32_t RADIO_RETRY_INTERVAL_MS = 2000;
+constexpr uint32_t DISPLAY_REFRESH_INTERVAL_MS = 1000;
+constexpr uint32_t DISPLAY_PAGE_INTERVAL_MS = 3000;
 constexpr uint8_t MAX_PACKET_BYTES = 255;
 constexpr size_t MQTT_BUFFER_BYTES = 768;
 constexpr size_t TELEMETRY_BUFFER_BYTES = hab::TELEMETRY_RECORD_BUFFER_BYTES;
@@ -99,9 +101,9 @@ bool radioInitialized = false;
 bool watchdogReady = false;
 uint32_t lastRadioAttempt = 0;
 hab::LinkStats linkStats;
-[[maybe_unused]] bool hasLastPosition = false;
-[[maybe_unused]] hab::PositionPayload lastPosition{};
-[[maybe_unused]] uint32_t lastPositionMs = 0;
+bool hasLastPosition = false;
+hab::PositionPayload lastPosition{};
+uint32_t lastPositionMs = 0;
 uint32_t dropped = 0;
 float lastRssi = 0;
 float lastSnr = 0;
@@ -668,10 +670,35 @@ void loop() {
     }
 
     static uint32_t lastDisplayUpdate = 0;
-    if (displayReady && now - lastDisplayUpdate >= 1000) {
+    static uint32_t lastPageSwitch = 0;
+    static uint8_t displayPage = 0;
+    if (now - lastPageSwitch >= DISPLAY_PAGE_INTERVAL_MS) {
+        lastPageSwitch = now;
+        displayPage = (displayPage + 1) % 2;
+    }
+    if (displayReady && now - lastDisplayUpdate >= DISPLAY_REFRESH_INTERVAL_MS) {
         lastDisplayUpdate = now;
-        showGroundStatus(radioReady ? "915 MHz RX" : "radio error", cloudStatusText(),
-                         linkStats.received(), linkStats.rejected, dropped, lastRssi, lastSnr);
+        GroundStatus status;
+        status.radio = radioReady ? "915 MHz RX" : "radio error";
+        status.cloud = cloudStatusText();
+        status.received = linkStats.received();
+        status.rejected = linkStats.rejected;
+        status.unknown = linkStats.unknown;
+        status.hasSession = linkStats.has_session;
+        status.lastSeq = linkStats.last_seq;
+        status.lost = linkStats.lost;
+        status.dropped = dropped;
+        status.heldBack = heldBackCount.load();
+        status.rssi = lastRssi;
+        status.snr = lastSnr;
+        status.quotaCount = quotaCountView.load();
+        status.quotaLimit = QUOTA_DAILY_LIMIT;
+        status.quotaState = quotaStateView.load();
+        status.hasLastPosition = hasLastPosition;
+        status.lastPosition = lastPosition;
+        status.positionHeardAgoSec = hasLastPosition ? (now - lastPositionMs) / 1000U : 0U;
+        status.page = displayPage;
+        showGroundStatus(status);
     }
     delay(2);
 }

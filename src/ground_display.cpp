@@ -10,6 +10,80 @@ constexpr uint8_t OLED_SDA = 17;
 constexpr uint8_t OLED_SCL = 18;
 constexpr uint8_t OLED_RST = 21;
 constexpr uint8_t VEXT_CTRL = 36;
+
+void drawLinkPage(const GroundStatus& status) {
+    display.println("TELEMETRY TITANS 1/2");
+    display.printf("LoRa: %s\n", status.radio);
+    display.printf("Azure: %s\n", status.cloud);
+    display.printf("RX %lu Bad %lu Unk %lu\n",
+                   static_cast<unsigned long>(status.received),
+                   static_cast<unsigned long>(status.rejected),
+                   static_cast<unsigned long>(status.unknown));
+    if (status.hasSession) {
+        display.printf("Seq %lu Lost %lu\n",
+                       static_cast<unsigned long>(status.lastSeq),
+                       static_cast<unsigned long>(status.lost));
+    } else {
+        display.println("Seq -- Lost 0");
+    }
+    if (status.received > 0) {
+        display.printf("RSSI %.0f SNR %.1f\n", status.rssi, status.snr);
+    } else {
+        display.println("RSSI -- SNR --");
+    }
+
+    switch (status.quotaState) {
+        case hab::QuotaState::Normal:
+            display.printf("IoT %lu/%lu\n",
+                           static_cast<unsigned long>(status.quotaCount),
+                           static_cast<unsigned long>(status.quotaLimit));
+            break;
+        case hab::QuotaState::PositionOnly:
+            display.println("IoT POS ONLY");
+            break;
+        case hab::QuotaState::Stopped:
+            display.println("IoT QUOTA");
+            break;
+    }
+
+    display.printf("Drop %lu Held %lu",
+                   static_cast<unsigned long>(status.dropped),
+                   static_cast<unsigned long>(status.heldBack));
+}
+
+void drawPositionPage(const GroundStatus& status) {
+    display.println("HAB POSITION     2/2");
+    if (!status.hasLastPosition) {
+        display.println();
+        display.println("no position yet");
+        return;
+    }
+
+    const hab::PositionPayload& pos = status.lastPosition;
+    const hab::PositionState posState = pos.state();
+    if (posState == hab::PositionState::None) {
+        display.println("NO GPS FIX");
+        display.printf("Fix %u  Sats %u\n", pos.fix_type, pos.sats);
+        display.printf("Heard %lus ago", static_cast<unsigned long>(status.positionHeardAgoSec));
+        return;
+    }
+
+    if (posState == hab::PositionState::Current) {
+        display.println("STATUS: CURRENT");
+    } else if (pos.age_s == hab::POS_AGE_UNKNOWN) {
+        display.println("LAST (age ?)");
+    } else {
+        const unsigned long ageSec =
+            static_cast<unsigned long>(pos.age_s) + status.positionHeardAgoSec;
+        display.printf("LAST (%lus old)\n", ageSec);
+    }
+
+    display.printf("Lat: %.5f\n", static_cast<double>(pos.lat_e7) / 1e7);
+    display.printf("Lon: %.5f\n", static_cast<double>(pos.lon_e7) / 1e7);
+    display.printf("Alt: %.1f m\n", static_cast<double>(pos.alt_mm) / 1000.0);
+    display.printf("Fix %u  Sats %u\n", pos.fix_type, pos.sats);
+    display.printf("Heard %lus ago", static_cast<unsigned long>(status.positionHeardAgoSec));
+}
 }
 
 bool beginGroundDisplay() {
@@ -68,19 +142,15 @@ bool beginGroundDisplay() {
     return true;
 }
 
-void showGroundStatus(const char* radio, const char* cloud, uint32_t received,
-                      uint32_t rejected, uint32_t dropped, float rssi, float snr) {
+void showGroundStatus(const GroundStatus& status) {
     display.clearDisplay();
     display.setCursor(0, 0);
+    display.setTextSize(1);
     display.setTextWrap(false);
-    display.println("TELEMETRY TITANS");
-    display.printf("LoRa: %s\n", radio);
-    display.printf("Azure: %s\n", cloud);
-    display.printf("RX %lu  Bad %lu\n", static_cast<unsigned long>(received),
-                   static_cast<unsigned long>(rejected));
-    display.printf("Queue drops: %lu\n", static_cast<unsigned long>(dropped));
-    if (received) {
-        display.printf("RSSI %.0f dBm\nSNR %.1f dB", rssi, snr);
+    if (status.page == 1) {
+        drawPositionPage(status);
+    } else {
+        drawLinkPage(status);
     }
     display.display();
 }
