@@ -1,0 +1,577 @@
+#include <Arduino.h>
+#include <esp_system.h>
+#include <esp_task_wdt.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <atomic>
+#include <cstring>
+#include <cmath>
+#include "ground_display.h"
+
+#ifndef HELTEC_FEM_RX_MODE_PIN
+#define HELTEC_FEM_RX_MODE_PIN 46
+#endif
+#include <ArduinoJson.h>
+#include <RadioLib.h>
+#include <SPI.h>
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <PubSubClient.h>
+#include <mbedtls/base64.h>
+#include <mbedtls/md.h>
+#include <time.h>
+
+#if __has_include("secrets.h")
+#include "secrets.h"
+#elif __has_include("ground_station_credentials.h")
+#include "ground_station_credentials.h"
+#endif
+
+#ifndef WIFI_SSID
+#define WIFI_SSID ""
+#endif
+#ifndef WIFI_PASSWORD
+#define WIFI_PASSWORD ""
+#endif
+#ifndef IOTHUB_HOSTNAME
+#define IOTHUB_HOSTNAME ""
+#endif
+#ifndef IOTHUB_DEVICE_ID
+#define IOTHUB_DEVICE_ID "ground-station-esp32"
+#endif
+#ifndef IOTHUB_DEVICE_KEY
+#define IOTHUB_DEVICE_KEY ""
+#endif
+
+namespace {
+
+constexpr float LORA_FREQUENCY_MHZ = 915.0;
+constexpr float LORA_BANDWIDTH_KHZ = 125.0;
+constexpr uint8_t LORA_SPREADING_FACTOR = 9;
+constexpr uint8_t LORA_CODING_RATE = 7;
+constexpr uint8_t LORA_SYNC_WORD = 0x12;
+constexpr uint8_t FEM_POWER_PIN = 7;
+constexpr uint8_t FEM_ENABLE_PIN = 2;
+constexpr uint32_t TRUSTED_EPOCH_MINIMUM = 1700000000U;
+constexpr uint32_t ERROR_LOG_INTERVAL_MS = 30000;
+constexpr uint32_t RADIO_RETRY_INTERVAL_MS = 2000;
+constexpr uint8_t MAX_PACKET_BYTES = 255;
+constexpr size_t MQTT_BUFFER_BYTES = 768;
+constexpr size_t TELEMETRY_BUFFER_BYTES = 512;
+constexpr size_t QUEUE_CAPACITY = 8;
+constexpr uint32_t SAS_LIFETIME_SECONDS = 3600;
+constexpr uint32_t SAS_REFRESH_SECONDS = 3000;
+
+// Heltec WiFi LoRa 32 V4 integrated SX1262 pinout.
+SX1262 radio = new Module(8, 14, 12, 13);
+WiFiClientSecure tlsClient;
+PubSubClient mqttClient(tlsClient);
+
+volatile bool packetReceived = false;
+uint32_t lastMqttAttempt = 0;
+uint32_t sasIssuedAt = 0;
+
+struct QueuedTelemetry {
+    char json[TELEMETRY_BUFFER_BYTES];
+    uint32_t enqueuedAtMs;
+    bool diagnostic;
+};
+
+enum class CloudStatus : uint8_t { Unconfigured, WiFi, Time, Connecting, Online, Retry };
+enum class ErrorCode : uint8_t { WatchdogReset, Radio, InvalidPacket, QueueFull, WiFi, Azure, Count };
+
+QueueHandle_t telemetryQueue = nullptr;
+QueueHandle_t diagnosticQueue = nullptr;
+std::atomic<CloudStatus> cloudStatus{CloudStatus::Unconfigured};
+uint32_t lastErrorMs[static_cast<size_t>(ErrorCode::Count)] = {};
+bool errorLogged[static_cast<size_t>(ErrorCode::Count)] = {};
+bool displayReady = false;
+bool radioReady = false;
+bool radioInitialized = false;
+bool watchdogReady = false;
+uint32_t lastRadioAttempt = 0;
+uint32_t received = 0;
+uint32_t rejected = 0;
+uint32_t dropped = 0;
+float lastRssi = 0;
+float lastSnr = 0;
+
+const char AZURE_ROOT_CA[] PROGMEM = R"PEM(
+-----BEGIN CERTIFICATE-----
+MIIDjjCCAnagAwIBAgIQAzrx5qcRqaC7KGSxHQn65TANBgkqhkiG9w0BAQsFADBh
+MQswCQYDVQQGEwJVUzEVMBMGA1UEChMMRGlnaUNlcnQgSW5jMRkwFwYDVQQLExB3
+d3cuZGlnaWNlcnQuY29tMSAwHgYDVQQDExdEaWdpQ2VydCBHbG9iYWwgUm9vdCBH
+MjAeFw0xMzA4MDExMjAwMDBaFw0zODAxMTUxMjAwMDBaMGExCzAJBgNVBAYTAlVT
+MRUwEwYDVQQKEwxEaWdpQ2VydCBJbmMxGTAXBgNVBAsTEHd3dy5kaWdpY2VydC5j
+b20xIDAeBgNVBAMTF0RpZ2lDZXJ0IEdsb2JhbCBSb290IEcyMIIBIjANBgkqhkiG
+9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuzfNNNx7a8myaJCtSnX/RrohCgiN9RlUyfuI
+2/Ou8jqJkTx65qsGGmvPrC3oXgkkRLpimn7Wo6h+4FR1IAWsULecYxpsMNzaHxmx
+1x7e/dfgy5SDN67sH0NO3Xss0r0upS/kqbitOtSZpLYl6ZtrAGCSYP9PIUkY92eQ
+q2EGnI/yuum06ZIya7XzV+hdG82MHauVBJVJ8zUtluNJbd134/tJS7SsVQepj5Wz
+tCO7TG1F8PapspUwtP1MVYwnSlcUfIKdzXOS0xZKBgyMUNGPHgm+F6HmIcr9g+UQ
+vIOlCsRnKPZzFBQ9RnbDhxSJITRNrw9FDKZJobq7nMWxM4MphQIDAQABo0IwQDAP
+BgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBhjAdBgNVHQ4EFgQUTiJUIBiV
+5uNu5g/6+rkS7QYXjzkwDQYJKoZIhvcNAQELBQADggEBAGBnKJRvDkhj6zHd6mcY
+1Yl9PMWLSn/pvtsrF9+wX3N3KjITOYFnQoQj8kVnNeyIv/iPsGEMNKSuIEyExtv4
+NeF22d+mQrvHRAiGfzZ0JFrabA0UWTW98kndth/Jsw1HKj2ZL7tcu7XUIOGZX1NG
+Fdtom/DzMNU+MeKNhJ7jitralj41E6Vf8PlwUHBHQRFXGU7Aj64GxJUTFy8bJZ91
+8rGOmaFvE7FBcf6IKshPECBV1/MUReXgRPTqh5Uykw7+U0b6LJ3/iyK5S9kJRaTe
+pLiaWN0bfVKfjllDiIGknibVb63dDcY3fe0Dkhvld1927jyNxF1WW6LZZm6zNTfl
+MrY=
+-----END CERTIFICATE-----
+-----BEGIN CERTIFICATE-----
+MIIFqDCCA5CgAwIBAgIQHtOXCV/YtLNHcB6qvn9FszANBgkqhkiG9w0BAQwFADBl
+MQswCQYDVQQGEwJVUzEeMBwGA1UEChMVTWljcm9zb2Z0IENvcnBvcmF0aW9uMTYw
+NAYDVQQDEy1NaWNyb3NvZnQgUlNBIFJvb3QgQ2VydGlmaWNhdGUgQXV0aG9yaXR5
+IDIwMTcwHhcNMTkxMjE4MjI1MTIyWhcNNDIwNzE4MjMwMDIzWjBlMQswCQYDVQQG
+EwJVUzEeMBwGA1UEChMVTWljcm9zb2Z0IENvcnBvcmF0aW9uMTYwNAYDVQQDEy1N
+aWNyb3NvZnQgUlNBIFJvb3QgQ2VydGlmaWNhdGUgQXV0aG9yaXR5IDIwMTcwggIi
+MA0GCSqGSIb3DQEBAQUAA4ICDwAwggIKAoICAQDKW76UM4wplZEWCpW9R2LBifOZ
+Nt9GkMml7Xhqb0eRaPgnZ1AzHaGm++DlQ6OEAlcBXZxIQIJTELy/xztokLaCLeX0
+ZdDMbRnMlfl7rEqUrQ7eS0MdhweSE5CAg2Q1OQT85elss7YfUJQ4ZVBcF0a5toW1
+HLUX6NZFndiyJrDKxHBKrmCk3bPZ7Pw71VdyvD/IybLeS2v4I2wDwAW9lcfNcztm
+gGTjGqwu+UcF8ga2m3P1eDNbx6H7JyqhtJqRjJHTOoI+dkC0zVJhUXAoP8XFWvLJ
+jEm7FFtNyP9nTUwSlq31/niol4fX/V4ggNyhSyL71Imtus5Hl0dVe49FyGcohJUc
+aDDv70ngNXtk55iwlNpNhTs+VcQor1fznhPbRiefHqJeRIOkpcrVE7NLP8TjwuaG
+YaRSMLl6IE9vDzhTyzMMEyuP1pq9KsgtsRx9S1HKR9FIJ3Jdh+vVReZIZZ2vUpC6
+W6IYZVcSn2i51BVrlMRpIpj0M+Dt+VGOQVDJNE92kKz8OMHY4Xu54+OU4UZpyw4K
+UGsTuqwPN1q3ErWQgR5WrlcihtnJ0tHXUeOrO8ZV/R4O03QK0dqq6mm4lyiPSMQH
++FJDOvTKVTUssKZqwJz58oHhEmrARdlns87/I6KJClTUFLkqqNfs+avNJVgyeY+Q
+W5g5xAgGwax/Dj0ApQIDAQABo1QwUjAOBgNVHQ8BAf8EBAMCAYYwDwYDVR0TAQH/
+BAUwAwEB/zAdBgNVHQ4EFgQUCctZf4aycI8awznjwNnpv7tNsiMwEAYJKwYBBAGC
+NxUBBAMCAQAwDQYJKoZIhvcNAQEMBQADggIBAKyvPl3CEZaJjqPnktaXFbgToqZC
+LgLNFgVZJ8og6Lq46BrsTaiXVq5lQ7GPAJtSzVXNUzltYkyLDVt8LkS/gxCP81OC
+gMNPOsduET/m4xaRhPtthH80dK2Jp86519efhGSSvpWhrQlTM93uCupKUY5vVau6
+tZRGrox/2KJQJWVggEbbMwSubLWYdFQl3JPk+ONVFT24bcMKpBLBaYVu32TxU5nh
+SnUgnZUP5NbcA/FZGOhHibJXWpS2qdgXKxdJ5XbLwVaZOjex/2kskZGT4d9Mozd2
+TaGf+G0eHdP67Pv0RR0Tbc/3WeUiJ3IrhvNXuzDtJE3cfVa7o7P4NHmJweDyAmH3
+pvwPuxwXC65B2Xy9J6P9LjrRk5Sxcx0ki69bIImtt2dmefU6xqaWM/5TkshGsRGR
+xpl/j8nWZjEgQRCHLQzWwa80mMpkg/sTV9HB8Dx6jKXB/ZUhoHHBk2dxEuqPiApp
+GWSZI1b7rCoucL5mxAyE7+WL85MB+GqQk2dLsmijtWKP6T+MejteD+eMuMZ87zf9
+dOLITzNy4ZQ5bb0Sr74MTnB8G2+NszKTc0QWbej09+CVgI+WXTik9KveCjCHk9hN
+AHFiRSdLOkKEW39lt2c0Ui2cFmuqqNh7o0JMcccMyj6D5KbvtwEwXlGjefVwaaZB
+RA+GsCyRxj3qrg+E
+-----END CERTIFICATE-----
+)PEM";
+
+void IRAM_ATTR onLoRaPacket() {
+    packetReceived = true;
+}
+
+String urlEncode(const String& value) {
+    String encoded;
+    encoded.reserve(value.length() * 3);
+    const char hex[] = "0123456789ABCDEF";
+    for (size_t i = 0; i < value.length(); ++i) {
+        const uint8_t c = static_cast<uint8_t>(value[i]);
+        const bool unreserved = (c >= 'a' && c <= 'z') ||
+                                (c >= 'A' && c <= 'Z') ||
+                                (c >= '0' && c <= '9') ||
+                                c == '-' || c == '_' || c == '.' || c == '~';
+        if (unreserved) {
+            encoded += static_cast<char>(c);
+        } else {
+            encoded += '%';
+            encoded += hex[c >> 4];
+            encoded += hex[c & 0x0F];
+        }
+    }
+    return encoded;
+}
+
+bool createSasToken(String& token) {
+    const uint32_t now = static_cast<uint32_t>(time(nullptr));
+    if (now < TRUSTED_EPOCH_MINIMUM) {
+        Serial.println("Waiting for NTP time before creating Azure SAS token.");
+        return false;
+    }
+
+    uint8_t key[64];
+    size_t keyLength = 0;
+    const int decodeResult = mbedtls_base64_decode(
+        key, sizeof(key), &keyLength,
+        reinterpret_cast<const unsigned char*>(IOTHUB_DEVICE_KEY),
+        strlen(IOTHUB_DEVICE_KEY));
+    if (decodeResult != 0 || keyLength == 0) {
+        Serial.println("Invalid IoT Hub device key: expected a base64 device key.");
+        return false;
+    }
+
+    const uint32_t expiry = now + SAS_LIFETIME_SECONDS;
+    String resourceUri = String(IOTHUB_HOSTNAME) + "/devices/" + IOTHUB_DEVICE_ID;
+    resourceUri.toLowerCase();
+    const String encodedUri = urlEncode(resourceUri);
+    const String stringToSign = encodedUri + "\n" + String(expiry);
+
+    uint8_t digest[32];
+    const mbedtls_md_info_t* mdInfo = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+    const int hmacResult = mbedtls_md_hmac(
+        mdInfo, key, keyLength,
+        reinterpret_cast<const unsigned char*>(stringToSign.c_str()),
+        stringToSign.length(), digest);
+    memset(key, 0, sizeof(key));
+    if (hmacResult != 0) {
+        Serial.println("Could not sign Azure SAS token.");
+        return false;
+    }
+
+    unsigned char signature[49] = {};
+    size_t signatureLength = 0;
+    const int encodeResult = mbedtls_base64_encode(
+        signature, sizeof(signature), &signatureLength, digest, sizeof(digest));
+    if (encodeResult != 0) {
+        Serial.println("Could not encode Azure SAS signature.");
+        return false;
+    }
+
+    token = "SharedAccessSignature sr=" + encodedUri +
+            "&sig=" + urlEncode(String(reinterpret_cast<char*>(signature)).substring(0, signatureLength)) +
+            "&se=" + String(expiry);
+    sasIssuedAt = now;
+    return true;
+}
+
+bool enqueue(const JsonDocument& doc, bool diagnostic = false) {
+    QueuedTelemetry record = {};
+    QueueHandle_t queue = diagnostic ? diagnosticQueue : telemetryQueue;
+    if (doc.overflowed() || measureJson(doc) >= sizeof(record.json) || !queue) {
+        return false;
+    }
+    serializeJson(doc, record.json, sizeof(record.json));
+    record.enqueuedAtMs = millis();
+    record.diagnostic = diagnostic;
+    return xQueueSend(queue, &record, 0) == pdPASS;
+}
+
+void logError(ErrorCode code, const char* name, int detail = 0) {
+    const uint32_t now = millis();
+    const size_t index = static_cast<size_t>(code);
+    if (errorLogged[index] && now - lastErrorMs[index] < ERROR_LOG_INTERVAL_MS) {
+        return;
+    }
+
+    lastErrorMs[index] = now;
+    errorLogged[index] = true;
+    Serial.printf("[%lu ms] %s (%d)\n", static_cast<unsigned long>(now), name, detail);
+    JsonDocument doc;
+    doc["source"] = "ground";
+    doc["event"] = "error";
+    doc["error_code"] = name;
+    doc["detail"] = detail;
+    doc["uptime_ms"] = now;
+    if (!enqueue(doc, true)) {
+        Serial.println("Diagnostic could not be queued.");
+    }
+}
+
+bool publishQueuedRecord(QueueHandle_t queue) {
+    QueuedTelemetry record;
+    if (!queue || xQueuePeek(queue, &record, 0) != pdPASS) {
+        return true;
+    }
+
+    if (record.diagnostic) {
+        // Estimate the event's UTC time from the synchronized clock and queue age.
+        const time_t eventTime = time(nullptr) - (millis() - record.enqueuedAtMs) / 1000;
+        tm utc;
+        char timestamp[21];
+        if (eventTime >= TRUSTED_EPOCH_MINIMUM && gmtime_r(&eventTime, &utc) &&
+            strftime(timestamp, sizeof(timestamp), "%Y-%m-%dT%H:%M:%SZ", &utc)) {
+            JsonDocument doc;
+            if (!deserializeJson(doc, record.json)) {
+                doc["ts"] = timestamp;
+                serializeJson(doc, record.json, sizeof(record.json));
+            }
+        }
+    }
+
+    const String topic = String("devices/") + IOTHUB_DEVICE_ID +
+                         "/messages/events/$.ct=application%2Fjson&$.ce=utf-8";
+    if (!mqttClient.publish(topic.c_str(), record.json)) {
+        return false;
+    }
+
+    xQueueReceive(queue, &record, 0);
+    Serial.printf("Sent to Azure MQTT: %s\n", record.json);
+    return true;
+}
+
+class PacketReader {
+public:
+    PacketReader(const char* data, size_t size) : next(data), remaining(size) {}
+
+    int read() {
+        if (!remaining) {
+            return -1;
+        }
+        --remaining;
+        return static_cast<unsigned char>(*next++);
+    }
+
+    size_t readBytes(char* output, size_t count) {
+        count = count < remaining ? count : remaining;
+        memcpy(output, next, count);
+        next += count;
+        remaining -= count;
+        return count;
+    }
+
+private:
+    const char* next;
+    size_t remaining;
+};
+
+bool decodePacket(const char* payload, size_t length, JsonDocument& telemetry) {
+    if (memchr(payload, '\0', length)) {
+        return false;
+    }
+
+    PacketReader reader(payload, length);
+    if (deserializeJson(telemetry, reader) || !telemetry.is<JsonObject>() ||
+        telemetry.size() == 0) {
+        return false;
+    }
+
+    for (int trailing; (trailing = reader.read()) != -1;) {
+        if (trailing != ' ' && trailing != '\t' && trailing != '\r' && trailing != '\n') {
+            return false;
+        }
+    }
+
+    for (const char* field : {"lat", "lon", "alt_m", "temp_c", "pressure_hpa"}) {
+        JsonVariantConst value = telemetry[field];
+        if (!value.isNull() &&
+            (!value.is<double>() || !std::isfinite(value.as<double>()))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void receivePacket() {
+    packetReceived = false;
+    char payload[MAX_PACKET_BYTES];
+    const size_t length = radio.getPacketLength();
+    const int state = (length && length <= sizeof(payload))
+        ? radio.readData(reinterpret_cast<uint8_t*>(payload), length)
+        : RADIOLIB_ERR_NONE;
+    const float rssi = radio.getRSSI();
+    const float snr = radio.getSNR();
+
+    const int restartState = radio.startReceive();
+    if (restartState != RADIOLIB_ERR_NONE) {
+        radioReady = false;
+        lastRadioAttempt = millis();
+        logError(ErrorCode::Radio, "LORA_RESTART_FAILED", restartState);
+    }
+
+    JsonDocument telemetry;
+    if (state != RADIOLIB_ERR_NONE || !length || length > sizeof(payload) ||
+        !decodePacket(payload, length, telemetry)) {
+        ++rejected;
+        logError(ErrorCode::InvalidPacket, "LORA_PACKET_REJECTED", state);
+        return;
+    }
+
+    ++received;
+    lastRssi = rssi;
+    lastSnr = snr;
+    telemetry["source"] = "hab";
+    telemetry["rssi"] = rssi;
+    telemetry["snr"] = snr;
+    Serial.print("Received HAB telemetry: ");
+    serializeJson(telemetry, Serial);
+    Serial.println();
+    if (!enqueue(telemetry)) {
+        ++dropped;
+        logError(ErrorCode::QueueFull, "TELEMETRY_NOT_QUEUED");
+    }
+}
+
+void connectToAzureWhenReady() {
+    if (mqttClient.connected()) {
+        const uint32_t now = static_cast<uint32_t>(time(nullptr));
+        if (now - sasIssuedAt >= SAS_REFRESH_SECONDS) {
+            mqttClient.disconnect();
+        } else {
+            return;
+        }
+    }
+
+    if (time(nullptr) < TRUSTED_EPOCH_MINIMUM) {
+        cloudStatus = CloudStatus::Time;
+        return;
+    }
+    if (millis() - lastMqttAttempt < 5000) {
+        return;
+    }
+    lastMqttAttempt = millis();
+
+    String sasToken;
+    if (!createSasToken(sasToken)) {
+        cloudStatus = CloudStatus::Retry;
+        logError(ErrorCode::Azure, "AZURE_SAS_FAILED");
+        return;
+    }
+
+    const String username = String(IOTHUB_HOSTNAME) + "/" +
+                            IOTHUB_DEVICE_ID + "/?api-version=2021-04-12";
+    cloudStatus = CloudStatus::Connecting;
+    Serial.println("Connecting to Azure IoT Hub...");
+    if (!mqttClient.connect(IOTHUB_DEVICE_ID, username.c_str(), sasToken.c_str())) {
+        cloudStatus = CloudStatus::Retry;
+        logError(ErrorCode::Azure, "AZURE_CONNECT_FAILED", mqttClient.state());
+        return;
+    }
+    cloudStatus = CloudStatus::Online;
+    Serial.println("Connected to Azure IoT Hub.");
+}
+
+void cloudTask(void*) {
+    WiFi.mode(WIFI_STA);
+    WiFi.setAutoReconnect(true);
+    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+
+    tlsClient.setCACert(AZURE_ROOT_CA);
+    tlsClient.setHandshakeTimeout(8);
+    mqttClient.setServer(IOTHUB_HOSTNAME, 8883);
+    mqttClient.setBufferSize(MQTT_BUFFER_BYTES);
+    mqttClient.setKeepAlive(60);
+    mqttClient.setSocketTimeout(5);
+
+    const uint32_t startedAt = millis();
+    for (;;) {
+        if (WiFi.status() == WL_CONNECTED) {
+            connectToAzureWhenReady();
+            if (mqttClient.connected() &&
+                (!mqttClient.loop() || !publishQueuedRecord(telemetryQueue) ||
+                 !publishQueuedRecord(diagnosticQueue))) {
+                logError(ErrorCode::Azure, "AZURE_MQTT_IO_FAILED", mqttClient.state());
+                tlsClient.stop();
+                cloudStatus = CloudStatus::Retry;
+            }
+        } else {
+            if (cloudStatus != CloudStatus::WiFi) {
+                tlsClient.stop();
+                cloudStatus = CloudStatus::WiFi;
+            }
+            if (millis() - startedAt >= 15000) {
+                logError(ErrorCode::WiFi, "WIFI_DISCONNECTED", WiFi.status());
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+}
+
+int startRadio() {
+    if (!radioInitialized) {
+        int state = radio.begin(
+            LORA_FREQUENCY_MHZ, LORA_BANDWIDTH_KHZ, LORA_SPREADING_FACTOR,
+            LORA_CODING_RATE, LORA_SYNC_WORD, 14, 8, 1.8);
+        if (state != RADIOLIB_ERR_NONE) {
+            return state;
+        }
+        state = radio.setDio2AsRfSwitch(true);
+        if (state != RADIOLIB_ERR_NONE) {
+            return state;
+        }
+        state = radio.setCRC(2);
+        if (state != RADIOLIB_ERR_NONE) {
+            return state;
+        }
+        radio.setDio1Action(onLoRaPacket);
+        radioInitialized = true;
+    }
+    packetReceived = false;
+    return radio.startReceive();
+}
+
+const char* cloudStatusText() {
+    switch (cloudStatus.load()) {
+        case CloudStatus::Unconfigured: return "offline mode";
+        case CloudStatus::WiFi: return "Wi-Fi wait";
+        case CloudStatus::Time: return "NTP wait";
+        case CloudStatus::Connecting: return "connecting";
+        case CloudStatus::Online: return "online";
+        case CloudStatus::Retry: return "retrying";
+    }
+    return "unknown";
+}
+
+}  // namespace
+
+void setup() {
+    Serial.begin(115200);
+    displayReady = beginGroundDisplay();
+    Serial.println("\nTelemetry Titans LoRa receiver starting.");
+
+    telemetryQueue = xQueueCreate(QUEUE_CAPACITY, sizeof(QueuedTelemetry));
+    diagnosticQueue = xQueueCreate(QUEUE_CAPACITY, sizeof(QueuedTelemetry));
+    if (!telemetryQueue) {
+        Serial.println("Unable to allocate forwarding queue.");
+    }
+
+    const esp_reset_reason_t resetReason = esp_reset_reason();
+    if (resetReason == ESP_RST_TASK_WDT || resetReason == ESP_RST_INT_WDT ||
+        resetReason == ESP_RST_WDT) {
+        logError(ErrorCode::WatchdogReset, "WATCHDOG_RESET", resetReason);
+    }
+
+    // Power the Heltec V4 front-end module and select receive/LNA mode.
+    pinMode(FEM_POWER_PIN, OUTPUT);
+    pinMode(FEM_ENABLE_PIN, OUTPUT);
+    pinMode(HELTEC_FEM_RX_MODE_PIN, OUTPUT);
+    digitalWrite(HELTEC_FEM_RX_MODE_PIN, LOW);
+    digitalWrite(FEM_POWER_PIN, HIGH);
+    digitalWrite(FEM_ENABLE_PIN, HIGH);
+
+    SPI.begin(9, 11, 10, 8);
+    if (WIFI_SSID[0] && IOTHUB_HOSTNAME[0] && IOTHUB_DEVICE_KEY[0] && telemetryQueue) {
+        cloudStatus = CloudStatus::WiFi;
+        if (xTaskCreate(cloudTask, "Azure", 12288, nullptr, 1, nullptr) != pdPASS) {
+            cloudStatus = CloudStatus::Unconfigured;
+            logError(ErrorCode::Azure, "AZURE_TASK_START_FAILED");
+        }
+    } else {
+        Serial.println("Offline mode. Configure .env or include/secrets.h to enable Azure forwarding.");
+    }
+
+    // The task watchdog uses the Arduino/ESP-IDF timeout and panic configuration.
+    const esp_err_t watchdogState = esp_task_wdt_add(nullptr);
+    watchdogReady = watchdogState == ESP_OK || esp_task_wdt_status(nullptr) == ESP_OK;
+    if (!watchdogReady) {
+        Serial.printf("Task watchdog registration failed: %d\n", watchdogState);
+    }
+
+    lastRadioAttempt = millis() - RADIO_RETRY_INTERVAL_MS;
+}
+
+void loop() {
+    if (watchdogReady) {
+        esp_task_wdt_reset();
+    }
+
+    const uint32_t now = millis();
+    if (!radioReady && now - lastRadioAttempt >= RADIO_RETRY_INTERVAL_MS) {
+        lastRadioAttempt = now;
+        const int state = startRadio();
+        radioReady = state == RADIOLIB_ERR_NONE;
+        if (radioReady) {
+            Serial.println("Listening on 915 MHz LoRa.");
+        } else {
+            logError(ErrorCode::Radio, "LORA_START_FAILED", state);
+        }
+    }
+    if (radioReady && packetReceived) {
+        receivePacket();
+    }
+
+    static uint32_t lastDisplayUpdate = 0;
+    if (displayReady && now - lastDisplayUpdate >= 1000) {
+        lastDisplayUpdate = now;
+        showGroundStatus(radioReady ? "915 MHz RX" : "radio error", cloudStatusText(),
+                         received, rejected, dropped, lastRssi, lastSnr);
+    }
+    delay(2);
+}
