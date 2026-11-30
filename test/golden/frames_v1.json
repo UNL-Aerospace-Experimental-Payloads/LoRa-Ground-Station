@@ -1,0 +1,163 @@
+{
+  "version": 1,
+  "test_radio": {
+    "rssi": -98.5,
+    "snr": 7.25
+  },
+  "frames": [
+    {
+      "name": "telemetry_fix",
+      "length": 69,
+      "hex": "01010103002900000070170000350100e6aa472efb8fc2f53dcdcc4cbdc3f51c412829b037b5fe96b69c534938d8ac541807905cc600509a440000a8c00903a0b90d6b7e3c",
+      "raw_base64": "AQEBAwApAAAAcBcAADUBAOaqRy77j8L1Pc3MTL3D9RxBKCmwN7X+lracU0k42KxUGAeQXMYAUJpEAACowAkDoLkNa348",
+      "rejected": false,
+      "expected": {
+        "pkt": "telemetry",
+        "vehicle_id": 1,
+        "session_id": 3,
+        "seq": 41,
+        "tick": 6000,
+        "layout": 1,
+        "pressure_hpa": 875.0,
+        "temp_c": -12.34,
+        "lat": 40.8202456,
+        "lon": -96.7012345,
+        "alt_m": 1234.5,
+        "vel_down_mps": -5.25,
+        "sats": 9,
+        "fix_type": 3,
+        "ts": "2026-11-30T18:00:00Z",
+        "source": "hab",
+        "rssi": -98.5,
+        "snr": 7.25,
+        "raw": "AQEBAwApAAAAcBcAADUBAOaqRy77j8L1Pc3MTL3D9RxBKCmwN7X+lracU0k42KxUGAeQXMYAUJpEAACowAkDoLkNa348"
+      }
+    },
+    {
+      "name": "telemetry_no_fix",
+      "length": 69,
+      "hex": "01010103000000000032000000350180e6c54766080000000000000000cdcc1c41acc5a73700000000acc5273800000000000000000000c07f0000c07f0000000000003f8c",
+      "raw_base64": "AQEBAwAAAAAAMgAAADUBgObFR2YIAAAAAAAAAADNzBxBrMWnNwAAAACsxSc4AAAAAAAAAAAAAMB/AADAfwAAAAAAAD+M",
+      "rejected": false,
+      "expected": {
+        "pkt": "telemetry",
+        "vehicle_id": 1,
+        "session_id": 3,
+        "seq": 0,
+        "tick": 50,
+        "layout": 1,
+        "pressure_hpa": 1013.25,
+        "temp_c": 21.5,
+        "sats": 0,
+        "fix_type": 0,
+        "source": "hab",
+        "rssi": -98.5,
+        "snr": 7.25,
+        "raw": "AQEBAwAAAAAAMgAAADUBgObFR2YIAAAAAAAAAADNzBxBrMWnNwAAAACsxSc4AAAAAAAAAAAAAMB/AADAfwAAAAAAAD+M"
+      }
+    },
+    {
+      "name": "position_current",
+      "length": 39,
+      "hex": "01040103002a0000007a1700001705d8ac541807905cc644d61200f3fd0309a0b90d6b0000793d",
+      "raw_base64": "AQQBAwAqAAAAehcAABcF2KxUGAeQXMZE1hIA8/0DCaC5DWsAAHk9",
+      "rejected": false,
+      "expected": {
+        "pkt": "position",
+        "vehicle_id": 1,
+        "session_id": 3,
+        "seq": 42,
+        "tick": 6010,
+        "pos": "current",
+        "lat": 40.8202456,
+        "lon": -96.7012345,
+        "alt_m": 1234.5,
+        "vel_down_mps": -5.25,
+        "fix_type": 3,
+        "sats": 9,
+        "ts": "2026-11-30T18:00:00Z",
+        "age_s": 0,
+        "source": "hab",
+        "rssi": -98.5,
+        "snr": 7.25,
+        "raw": "AQQBAwAqAAAAehcAABcF2KxUGAeQXMZE1hIA8/0DCaC5DWsAAHk9"
+      }
+    },
+    {
+      "name": "position_last_known",
+      "length": 39,
+      "hex": "010401030078000000b4aa00001706d8ac541807905cc644d6120000000000a0b90d6bf202c6a1",
+      "raw_base64": "AQQBAwB4AAAAtKoAABcG2KxUGAeQXMZE1hIAAAAAAKC5DWvyAsah",
+      "rejected": false,
+      "expected": {
+        "pkt": "position",
+        "vehicle_id": 1,
+        "session_id": 3,
+        "seq": 120,
+        "tick": 43700,
+        "pos": "last_known",
+        "last_lat": 40.8202456,
+        "last_lon": -96.7012345,
+        "last_alt_m": 1234.5,
+        "fix_type": 0,
+        "sats": 0,
+        "last_ts": "2026-11-30T18:00:00Z",
+        "age_s": 754,
+        "source": "hab",
+        "rssi": -98.5,
+        "snr": 7.25,
+        "raw": "AQQBAwB4AAAAtKoAABcG2KxUGAeQXMZE1hIAAAAAAKC5DWvyAsah"
+      }
+    },
+    {
+      "name": "position_none",
+      "length": 39,
+      "hex": "0104010300010000003c00000017000000000000000000000000000000000000000000ffff59aa",
+      "raw_base64": "AQQBAwABAAAAPAAAABcAAAAAAAAAAAAAAAAAAAAAAAAAAAD//1mq",
+      "rejected": false,
+      "expected": {
+        "pkt": "position",
+        "vehicle_id": 1,
+        "session_id": 3,
+        "seq": 1,
+        "tick": 60,
+        "pos": "none",
+        "fix_type": 0,
+        "sats": 0,
+        "source": "hab",
+        "rssi": -98.5,
+        "snr": 7.25,
+        "raw": "AQQBAwABAAAAPAAAABcAAAAAAAAAAAAAAAAAAAAAAAAAAAD//1mq"
+      }
+    },
+    {
+      "name": "unknown_layout",
+      "length": 21,
+      "hex": "01010103002b000000841700000502deadbeef66f6",
+      "raw_base64": "AQEBAwArAAAAhBcAAAUC3q2+72b2",
+      "rejected": false,
+      "expected": {
+        "pkt": "unknown",
+        "version": 1,
+        "type": 1,
+        "vehicle_id": 1,
+        "session_id": 3,
+        "seq": 43,
+        "tick": 6020,
+        "len": 21,
+        "source": "hab",
+        "rssi": -98.5,
+        "snr": 7.25,
+        "raw": "AQEBAwArAAAAhBcAAAUC3q2+72b2"
+      }
+    },
+    {
+      "name": "telemetry_bad_crc",
+      "length": 69,
+      "hex": "01010103002900000070170000350100e6aa472efa8fc2f53dcdcc4cbdc3f51c412829b037b5fe96b69c534938d8ac541807905cc600509a440000a8c00903a0b90d6b7e3c",
+      "raw_base64": "AQEBAwApAAAAcBcAADUBAOaqRy76j8L1Pc3MTL3D9RxBKCmwN7X+lracU0k42KxUGAeQXMYAUJpEAACowAkDoLkNa348",
+      "rejected": true,
+      "expected": null
+    }
+  ]
+}
