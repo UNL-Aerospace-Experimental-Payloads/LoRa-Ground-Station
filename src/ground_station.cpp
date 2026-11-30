@@ -19,7 +19,12 @@
 #include <PubSubClient.h>
 #include <Preferences.h>
 #include <mbedtls/base64.h>
+#include <mbedtls/version.h>
+#if defined(MBEDTLS_VERSION_MAJOR) && MBEDTLS_VERSION_MAJOR >= 4
+#include <psa/crypto.h>
+#else
 #include <mbedtls/md.h>
+#endif
 #include <time.h>
 
 #if __has_include("secrets.h")
@@ -201,6 +206,40 @@ String urlEncode(const String& value) {
     return encoded;
 }
 
+bool hmacSha256(const uint8_t* key, size_t keyLength, const uint8_t* input,
+                size_t inputLength, uint8_t digest[32]) {
+#if defined(MBEDTLS_VERSION_MAJOR) && MBEDTLS_VERSION_MAJOR >= 4
+    if (psa_crypto_init() != PSA_SUCCESS) {
+        return false;
+    }
+    psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_type(&attributes, PSA_KEY_TYPE_HMAC);
+    psa_set_key_bits(&attributes, keyLength * 8);
+    psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_SIGN_MESSAGE);
+    psa_set_key_algorithm(&attributes, PSA_ALG_HMAC(PSA_ALG_SHA_256));
+
+    psa_key_id_t keyId = PSA_KEY_ID_NULL;
+    if (psa_import_key(&attributes, key, keyLength, &keyId) != PSA_SUCCESS) {
+        psa_reset_key_attributes(&attributes);
+        return false;
+    }
+    psa_reset_key_attributes(&attributes);
+
+    size_t digestLength = 0;
+    const psa_status_t status = psa_mac_compute(
+        keyId, PSA_ALG_HMAC(PSA_ALG_SHA_256),
+        input, inputLength, digest, 32, &digestLength);
+    psa_destroy_key(keyId);
+    return status == PSA_SUCCESS && digestLength == 32;
+#else
+    const mbedtls_md_info_t* mdInfo = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+    if (!mdInfo) {
+        return false;
+    }
+    return mbedtls_md_hmac(mdInfo, key, keyLength, input, inputLength, digest) == 0;
+#endif
+}
+
 bool createSasToken(String& token) {
     const uint32_t now = static_cast<uint32_t>(time(nullptr));
     if (now < TRUSTED_EPOCH_MINIMUM) {
@@ -226,13 +265,12 @@ bool createSasToken(String& token) {
     const String stringToSign = encodedUri + "\n" + String(expiry);
 
     uint8_t digest[32];
-    const mbedtls_md_info_t* mdInfo = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-    const int hmacResult = mbedtls_md_hmac(
-        mdInfo, key, keyLength,
-        reinterpret_cast<const unsigned char*>(stringToSign.c_str()),
+    const bool signedOk = hmacSha256(
+        key, keyLength,
+        reinterpret_cast<const uint8_t*>(stringToSign.c_str()),
         stringToSign.length(), digest);
     memset(key, 0, sizeof(key));
-    if (hmacResult != 0) {
+    if (!signedOk) {
         Serial.println("Could not sign Azure SAS token.");
         return false;
     }
