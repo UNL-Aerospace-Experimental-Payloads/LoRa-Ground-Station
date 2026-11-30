@@ -5,8 +5,8 @@
 #include <freertos/queue.h>
 #include <atomic>
 #include <cstring>
-#include <cmath>
 #include "ground_display.h"
+#include "hab_frame.h"
 
 #ifndef HELTEC_FEM_RX_MODE_PIN
 #define HELTEC_FEM_RX_MODE_PIN 46
@@ -17,6 +17,7 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <PubSubClient.h>
+#include <Preferences.h>
 #include <mbedtls/base64.h>
 #include <mbedtls/md.h>
 #include <time.h>
@@ -46,21 +47,28 @@
 namespace {
 
 constexpr float LORA_FREQUENCY_MHZ = 915.0;
-constexpr float LORA_BANDWIDTH_KHZ = 125.0;
+constexpr float LORA_BANDWIDTH_KHZ = 500.0;   // was 125.0; SWR05.16 fixes the HAB at 500 kHz
 constexpr uint8_t LORA_SPREADING_FACTOR = 9;
-constexpr uint8_t LORA_CODING_RATE = 7;
+constexpr uint8_t LORA_CODING_RATE = 5;       // was 7
 constexpr uint8_t LORA_SYNC_WORD = 0x12;
 constexpr uint8_t FEM_POWER_PIN = 7;
 constexpr uint8_t FEM_ENABLE_PIN = 2;
 constexpr uint32_t TRUSTED_EPOCH_MINIMUM = 1700000000U;
 constexpr uint32_t ERROR_LOG_INTERVAL_MS = 30000;
 constexpr uint32_t RADIO_RETRY_INTERVAL_MS = 2000;
+constexpr uint32_t DISPLAY_REFRESH_INTERVAL_MS = 1000;
+constexpr uint32_t DISPLAY_PAGE_INTERVAL_MS = 3000;
 constexpr uint8_t MAX_PACKET_BYTES = 255;
 constexpr size_t MQTT_BUFFER_BYTES = 768;
-constexpr size_t TELEMETRY_BUFFER_BYTES = 512;
+constexpr size_t TELEMETRY_BUFFER_BYTES = hab::TELEMETRY_RECORD_BUFFER_BYTES;
 constexpr size_t QUEUE_CAPACITY = 8;
 constexpr uint32_t SAS_LIFETIME_SECONDS = 3600;
 constexpr uint32_t SAS_REFRESH_SECONDS = 3000;
+constexpr uint32_t QUOTA_DAILY_LIMIT = 8000;
+constexpr uint32_t QUOTA_POSITION_ONLY = 7000;
+constexpr uint32_t QUOTA_STOP = 7800;
+constexpr uint32_t QUOTA_PERSIST_INTERVAL_BLOCKS = 20;
+constexpr const char* QUOTA_PREFS_NAMESPACE = "quota";
 
 // Heltec WiFi LoRa 32 V4 integrated SX1262 pinout.
 SX1262 radio = new Module(8, 14, 12, 13);
@@ -74,7 +82,9 @@ uint32_t sasIssuedAt = 0;
 struct QueuedTelemetry {
     char json[TELEMETRY_BUFFER_BYTES];
     uint32_t enqueuedAtMs;
+    hab::FrameKind kind;
     bool diagnostic;
+    bool bypassQuota;
 };
 
 enum class CloudStatus : uint8_t { Unconfigured, WiFi, Time, Connecting, Online, Retry };
@@ -90,11 +100,23 @@ bool radioReady = false;
 bool radioInitialized = false;
 bool watchdogReady = false;
 uint32_t lastRadioAttempt = 0;
-uint32_t received = 0;
-uint32_t rejected = 0;
+hab::LinkStats linkStats;
+bool hasLastPosition = false;
+hab::PositionPayload lastPosition{};
+uint32_t lastPositionMs = 0;
 uint32_t dropped = 0;
 float lastRssi = 0;
 float lastSnr = 0;
+
+hab::QuotaGuard quotaGuard{};
+uint32_t savedQuotaDay = 0;
+uint32_t savedQuotaCount = 0;
+uint32_t lastPersistedQuotaDay = 0;
+uint32_t lastPersistedQuotaCount = 0;
+bool quotaTimeSynced = false;
+std::atomic<uint32_t> quotaCountView{0};
+std::atomic<hab::QuotaState> quotaStateView{hab::QuotaState::Normal};
+std::atomic<uint32_t> heldBackCount{0};
 
 const char AZURE_ROOT_CA[] PROGMEM = R"PEM(
 -----BEGIN CERTIFICATE-----
@@ -231,7 +253,8 @@ bool createSasToken(String& token) {
     return true;
 }
 
-bool enqueue(const JsonDocument& doc, bool diagnostic = false) {
+bool enqueue(const JsonDocument& doc, hab::FrameKind kind = hab::FrameKind::Unknown,
+             bool diagnostic = false, bool bypassQuota = false) {
     QueuedTelemetry record = {};
     QueueHandle_t queue = diagnostic ? diagnosticQueue : telemetryQueue;
     if (doc.overflowed() || measureJson(doc) >= sizeof(record.json) || !queue) {
@@ -239,8 +262,84 @@ bool enqueue(const JsonDocument& doc, bool diagnostic = false) {
     }
     serializeJson(doc, record.json, sizeof(record.json));
     record.enqueuedAtMs = millis();
+    record.kind = kind;
     record.diagnostic = diagnostic;
+    record.bypassQuota = bypassQuota;
     return xQueueSend(queue, &record, 0) == pdPASS;
+}
+
+void loadQuotaFromPrefs() {
+    Preferences prefs;
+    if (prefs.begin(QUOTA_PREFS_NAMESPACE, true)) {
+        savedQuotaDay = prefs.getUInt("day", 0);
+        savedQuotaCount = prefs.getUInt("count", 0);
+        prefs.end();
+        Serial.printf("Loaded saved quota state: day=%lu count=%lu\n",
+                      static_cast<unsigned long>(savedQuotaDay),
+                      static_cast<unsigned long>(savedQuotaCount));
+    }
+}
+
+void saveQuotaToPrefs(uint32_t day, uint32_t count) {
+    Preferences prefs;
+    if (!prefs.begin(QUOTA_PREFS_NAMESPACE, false)) {
+        Serial.println("Failed to open quota preferences for writing.");
+        return;
+    }
+    prefs.putUInt("day", day);
+    prefs.putUInt("count", count);
+    prefs.end();
+    lastPersistedQuotaDay = day;
+    lastPersistedQuotaCount = count;
+}
+
+void updateQuotaViews() {
+    quotaCountView.store(quotaGuard.count);
+    quotaStateView.store(quotaGuard.state());
+}
+
+void syncQuotaWithClock(uint32_t nowUtc) {
+    if (nowUtc < TRUSTED_EPOCH_MINIMUM) {
+        return;
+    }
+    if (!quotaTimeSynced) {
+        quotaGuard.load(savedQuotaDay, savedQuotaCount, nowUtc);
+        quotaTimeSynced = true;
+        lastPersistedQuotaDay = quotaGuard.day;
+        lastPersistedQuotaCount = quotaGuard.count;
+        if (savedQuotaDay != quotaGuard.day && (savedQuotaDay != 0 || savedQuotaCount != 0)) {
+            saveQuotaToPrefs(quotaGuard.day, quotaGuard.count);
+        }
+        updateQuotaViews();
+        Serial.printf("Active daily quota: day=%lu count=%lu/%lu\n",
+                      static_cast<unsigned long>(quotaGuard.day),
+                      static_cast<unsigned long>(quotaGuard.count),
+                      static_cast<unsigned long>(QUOTA_DAILY_LIMIT));
+        return;
+    }
+    if (quotaGuard.sync_day(nowUtc)) {
+        saveQuotaToPrefs(quotaGuard.day, quotaGuard.count);
+        updateQuotaViews();
+        Serial.printf("UTC day changed; daily quota reset to 0/%lu.\n",
+                      static_cast<unsigned long>(QUOTA_DAILY_LIMIT));
+    }
+}
+
+bool enqueueDiagnostic(const char* errorCode, long detail, uint32_t uptimeMs, bool bypassQuota) {
+    Serial.printf("[%lu ms] %s (%ld)\n", static_cast<unsigned long>(uptimeMs), errorCode, detail);
+    JsonDocument doc;
+    doc["source"] = "ground";
+    doc["event"] = "error";
+    doc["error_code"] = errorCode;
+    doc["detail"] = detail;
+    doc["uptime_ms"] = uptimeMs;
+    return enqueue(doc, hab::FrameKind::Unknown, true, bypassQuota);
+}
+
+void emitQuotaDiagnostic(const char* errorCode, uint32_t count) {
+    if (!enqueueDiagnostic(errorCode, static_cast<long>(count), millis(), true)) {
+        Serial.println("Quota diagnostic could not be queued.");
+    }
 }
 
 void logError(ErrorCode code, const char* name, int detail = 0) {
@@ -252,108 +351,83 @@ void logError(ErrorCode code, const char* name, int detail = 0) {
 
     lastErrorMs[index] = now;
     errorLogged[index] = true;
-    Serial.printf("[%lu ms] %s (%d)\n", static_cast<unsigned long>(now), name, detail);
-    JsonDocument doc;
-    doc["source"] = "ground";
-    doc["event"] = "error";
-    doc["error_code"] = name;
-    doc["detail"] = detail;
-    doc["uptime_ms"] = now;
-    if (!enqueue(doc, true)) {
+    if (!enqueueDiagnostic(name, static_cast<long>(detail), now, false)) {
         Serial.println("Diagnostic could not be queued.");
     }
 }
 
 bool publishQueuedRecord(QueueHandle_t queue) {
-    QueuedTelemetry record;
-    if (!queue || xQueuePeek(queue, &record, 0) != pdPASS) {
+    if (!queue) {
         return true;
     }
 
-    if (record.diagnostic) {
-        // Estimate the event's UTC time from the synchronized clock and queue age.
-        const time_t eventTime = time(nullptr) - (millis() - record.enqueuedAtMs) / 1000;
-        tm utc;
-        char timestamp[21];
-        if (eventTime >= TRUSTED_EPOCH_MINIMUM && gmtime_r(&eventTime, &utc) &&
-            strftime(timestamp, sizeof(timestamp), "%Y-%m-%dT%H:%M:%SZ", &utc)) {
-            JsonDocument doc;
-            if (!deserializeJson(doc, record.json)) {
-                doc["ts"] = timestamp;
-                serializeJson(doc, record.json, sizeof(record.json));
+    const uint32_t nowUtc = static_cast<uint32_t>(time(nullptr));
+    syncQuotaWithClock(nowUtc);
+
+    QueuedTelemetry record;
+    while (xQueuePeek(queue, &record, 0) == pdPASS) {
+        if (quotaTimeSynced && !record.bypassQuota &&
+            !quotaGuard.allows(record.kind, record.diagnostic)) {
+            xQueueReceive(queue, &record, 0);
+            const uint32_t held = ++heldBackCount;
+            Serial.printf("Quota held back (#%lu): %s\n",
+                          static_cast<unsigned long>(held), record.json);
+            continue;
+        }
+
+        if (record.diagnostic) {
+            // Estimate the event's UTC time from the synchronized clock and queue age.
+            const time_t eventTime = time(nullptr) - (millis() - record.enqueuedAtMs) / 1000;
+            tm utc;
+            char timestamp[21];
+            if (eventTime >= TRUSTED_EPOCH_MINIMUM && gmtime_r(&eventTime, &utc) &&
+                strftime(timestamp, sizeof(timestamp), "%Y-%m-%dT%H:%M:%SZ", &utc)) {
+                JsonDocument doc;
+                if (!deserializeJson(doc, record.json)) {
+                    doc["ts"] = timestamp;
+                    serializeJson(doc, record.json, sizeof(record.json));
+                }
             }
         }
-    }
 
-    const String topic = String("devices/") + IOTHUB_DEVICE_ID +
-                         "/messages/events/$.ct=application%2Fjson&$.ce=utf-8";
-    if (!mqttClient.publish(topic.c_str(), record.json)) {
-        return false;
-    }
-
-    xQueueReceive(queue, &record, 0);
-    Serial.printf("Sent to Azure MQTT: %s\n", record.json);
-    return true;
-}
-
-class PacketReader {
-public:
-    PacketReader(const char* data, size_t size) : next(data), remaining(size) {}
-
-    int read() {
-        if (!remaining) {
-            return -1;
-        }
-        --remaining;
-        return static_cast<unsigned char>(*next++);
-    }
-
-    size_t readBytes(char* output, size_t count) {
-        count = count < remaining ? count : remaining;
-        memcpy(output, next, count);
-        next += count;
-        remaining -= count;
-        return count;
-    }
-
-private:
-    const char* next;
-    size_t remaining;
-};
-
-bool decodePacket(const char* payload, size_t length, JsonDocument& telemetry) {
-    if (memchr(payload, '\0', length)) {
-        return false;
-    }
-
-    PacketReader reader(payload, length);
-    if (deserializeJson(telemetry, reader) || !telemetry.is<JsonObject>() ||
-        telemetry.size() == 0) {
-        return false;
-    }
-
-    for (int trailing; (trailing = reader.read()) != -1;) {
-        if (trailing != ' ' && trailing != '\t' && trailing != '\r' && trailing != '\n') {
+        const String topic = String("devices/") + IOTHUB_DEVICE_ID +
+                             "/messages/events/$.ct=application%2Fjson&$.ce=utf-8";
+        const size_t bodyBytes = strlen(record.json);
+        if (!mqttClient.publish(topic.c_str(), record.json)) {
             return false;
         }
+
+        xQueueReceive(queue, &record, 0);
+        Serial.printf("Sent to Azure MQTT: %s\n", record.json);
+
+        if (nowUtc >= TRUSTED_EPOCH_MINIMUM) {
+            const hab::QuotaTransition transition = quotaGuard.record_published(bodyBytes, nowUtc);
+            updateQuotaViews();
+            if (transition.state_changed || transition.day_reset ||
+                quotaGuard.day != lastPersistedQuotaDay ||
+                quotaGuard.count - lastPersistedQuotaCount >= QUOTA_PERSIST_INTERVAL_BLOCKS) {
+                saveQuotaToPrefs(quotaGuard.day, quotaGuard.count);
+            }
+            if (transition.state_changed) {
+                if (transition.current_state == hab::QuotaState::PositionOnly) {
+                    emitQuotaDiagnostic("QUOTA_POSITION_ONLY", quotaGuard.count);
+                } else if (transition.current_state == hab::QuotaState::Stopped) {
+                    emitQuotaDiagnostic("QUOTA_STOPPED", quotaGuard.count);
+                }
+            }
+        }
+        return true;
     }
 
-    for (const char* field : {"lat", "lon", "alt_m", "temp_c", "pressure_hpa"}) {
-        JsonVariantConst value = telemetry[field];
-        if (!value.isNull() &&
-            (!value.is<double>() || !std::isfinite(value.as<double>()))) {
-            return false;
-        }
-    }
     return true;
 }
 
 void receivePacket() {
     packetReceived = false;
-    char payload[MAX_PACKET_BYTES];
+    uint8_t payload[MAX_PACKET_BYTES];
     const size_t length = radio.getPacketLength();
     const int state = (length && length <= sizeof(payload))
-        ? radio.readData(reinterpret_cast<uint8_t*>(payload), length)
+        ? radio.readData(payload, length)
         : RADIOLIB_ERR_NONE;
     const float rssi = radio.getRSSI();
     const float snr = radio.getSNR();
@@ -366,23 +440,45 @@ void receivePacket() {
     }
 
     JsonDocument telemetry;
+    hab::DecodedFrame decoded;
     if (state != RADIOLIB_ERR_NONE || !length || length > sizeof(payload) ||
-        !decodePacket(payload, length, telemetry)) {
-        ++rejected;
+        !hab::build_record(payload, length, rssi, snr, telemetry, decoded)) {
+        ++linkStats.rejected;
         logError(ErrorCode::InvalidPacket, "LORA_PACKET_REJECTED", state);
         return;
     }
 
-    ++received;
+    linkStats.record(decoded);
     lastRssi = rssi;
     lastSnr = snr;
-    telemetry["source"] = "hab";
-    telemetry["rssi"] = rssi;
-    telemetry["snr"] = snr;
-    Serial.print("Received HAB telemetry: ");
+    if (decoded.kind == hab::FrameKind::Position) {
+        hasLastPosition = true;
+        lastPosition = decoded.position;
+        lastPositionMs = millis();
+    }
+
+    Serial.print("Received HAB frame: ");
     serializeJson(telemetry, Serial);
     Serial.println();
-    if (!enqueue(telemetry)) {
+    if (decoded.kind == hab::FrameKind::Telemetry) {
+        const hab::TelemetryLayout1& t = decoded.telemetry;
+        Serial.printf("  IMU accel (m/s^2): [%.3f, %.3f, %.3f]  mag (T): [%.6e, %.6e, %.6e]\n",
+                      t.accel_mps2[0], t.accel_mps2[1], t.accel_mps2[2],
+                      t.mag_t[0], t.mag_t[1], t.mag_t[2]);
+    }
+    if (decoded.header.version == hab::PROTOCOL_VERSION_1) {
+        Serial.printf("  Link: session=%u seq=%lu lost=%lu rx=%lu (T:%lu P:%lu U:%lu) bad=%lu\n",
+                      linkStats.last_session_id,
+                      static_cast<unsigned long>(linkStats.last_seq),
+                      static_cast<unsigned long>(linkStats.lost),
+                      static_cast<unsigned long>(linkStats.received()),
+                      static_cast<unsigned long>(linkStats.telemetry),
+                      static_cast<unsigned long>(linkStats.position),
+                      static_cast<unsigned long>(linkStats.unknown),
+                      static_cast<unsigned long>(linkStats.rejected));
+    }
+
+    if (!enqueue(telemetry, decoded.kind)) {
         ++dropped;
         logError(ErrorCode::QueueFull, "TELEMETRY_NOT_QUEUED");
     }
@@ -444,6 +540,7 @@ void cloudTask(void*) {
     for (;;) {
         if (WiFi.status() == WL_CONNECTED) {
             connectToAzureWhenReady();
+            syncQuotaWithClock(static_cast<uint32_t>(time(nullptr)));
             if (mqttClient.connected() &&
                 (!mqttClient.loop() || !publishQueuedRecord(telemetryQueue) ||
                  !publishQueuedRecord(diagnosticQueue))) {
@@ -505,6 +602,11 @@ void setup() {
     Serial.begin(115200);
     displayReady = beginGroundDisplay();
     Serial.println("\nTelemetry Titans LoRa receiver starting.");
+
+    quotaGuard.daily_limit = QUOTA_DAILY_LIMIT;
+    quotaGuard.position_only_threshold = QUOTA_POSITION_ONLY;
+    quotaGuard.stop_threshold = QUOTA_STOP;
+    loadQuotaFromPrefs();
 
     telemetryQueue = xQueueCreate(QUEUE_CAPACITY, sizeof(QueuedTelemetry));
     diagnosticQueue = xQueueCreate(QUEUE_CAPACITY, sizeof(QueuedTelemetry));
@@ -568,10 +670,35 @@ void loop() {
     }
 
     static uint32_t lastDisplayUpdate = 0;
-    if (displayReady && now - lastDisplayUpdate >= 1000) {
+    static uint32_t lastPageSwitch = 0;
+    static uint8_t displayPage = 0;
+    if (now - lastPageSwitch >= DISPLAY_PAGE_INTERVAL_MS) {
+        lastPageSwitch = now;
+        displayPage = (displayPage + 1) % 2;
+    }
+    if (displayReady && now - lastDisplayUpdate >= DISPLAY_REFRESH_INTERVAL_MS) {
         lastDisplayUpdate = now;
-        showGroundStatus(radioReady ? "915 MHz RX" : "radio error", cloudStatusText(),
-                         received, rejected, dropped, lastRssi, lastSnr);
+        GroundStatus status;
+        status.radio = radioReady ? "915 MHz RX" : "radio error";
+        status.cloud = cloudStatusText();
+        status.received = linkStats.received();
+        status.rejected = linkStats.rejected;
+        status.unknown = linkStats.unknown;
+        status.hasSession = linkStats.has_session;
+        status.lastSeq = linkStats.last_seq;
+        status.lost = linkStats.lost;
+        status.dropped = dropped;
+        status.heldBack = heldBackCount.load();
+        status.rssi = lastRssi;
+        status.snr = lastSnr;
+        status.quotaCount = quotaCountView.load();
+        status.quotaLimit = QUOTA_DAILY_LIMIT;
+        status.quotaState = quotaStateView.load();
+        status.hasLastPosition = hasLastPosition;
+        status.lastPosition = lastPosition;
+        status.positionHeardAgoSec = hasLastPosition ? (now - lastPositionMs) / 1000U : 0U;
+        status.page = displayPage;
+        showGroundStatus(status);
     }
     delay(2);
 }

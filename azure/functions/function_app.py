@@ -14,6 +14,7 @@ Telemetry table layout:
 
 import json
 import logging
+import math
 import os
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -41,6 +42,10 @@ NUMERIC_FIELDS = {
     "pressure_hpa": "PressureHpa",
     "rssi": "Rssi",
     "snr": "Snr",
+    "seq": "Seq",
+    "session_id": "SessionId",
+    "vel_down_mps": "VelDownMps",
+    "age_s": "AgeS",
 }
 
 _credential = DefaultAzureCredential()
@@ -191,10 +196,13 @@ def _to_telemetry_entity(event: func.EventHubEvent) -> dict[str, Any] | None:
     message_time = _utc_datetime(body.get("ts"))
     if message_time:
         entity["MessageTimestampUtc"] = message_time
+    pkt = body.get("pkt")
+    if isinstance(pkt, str) and pkt:
+        entity["PacketKind"] = pkt[:32]
     for json_name, column in NUMERIC_FIELDS.items():
         value = body.get(json_name)
         # Tables can't store nulls, and bool is a subclass of int.
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
             entity[column] = float(value)
     return entity
 
