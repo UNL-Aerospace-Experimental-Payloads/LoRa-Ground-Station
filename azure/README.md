@@ -32,7 +32,8 @@ Commands use a direct method (default name `relayToHab`) that the ESP32 firmware
 | `PartitionKey` | Source: `hab` or `ground` |
 | `RowKey` | `<9999999999999 - enqueued epoch ms>_<device id>_<sequence>`, so queries return newest first |
 | `EnqueuedTimeUtc`, `MessageTimestampUtc` | IoT Hub receive time; device timestamp from `ts` (if sent) |
-| `Latitude`, `Longitude`, `AltitudeM`, `TemperatureC`, `PressureHpa`, `Rssi`, `Snr` | Doubles; omitted when not sent |
+| `Latitude`, `Longitude`, `AltitudeM`, `TemperatureC`, `PressureHpa`, `Rssi`, `Snr`, `Seq`, `SessionId`, `VelDownMps`, `AgeS` | Doubles; omitted when not sent |
+| `PacketKind` | String from `pkt` (`telemetry`, `position`, `unknown`); omitted when not sent |
 | `DeviceId`, `RawPayload` | Sending device and original JSON body |
 
 Reading it from the matplotlib app (requires `DATA_READER_OBJECT_ID` to be set to your object ID; shared keys are disabled):
