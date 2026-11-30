@@ -5,8 +5,8 @@
 #include <freertos/queue.h>
 #include <atomic>
 #include <cstring>
-#include <cmath>
 #include "ground_display.h"
+#include "hab_frame.h"
 
 #ifndef HELTEC_FEM_RX_MODE_PIN
 #define HELTEC_FEM_RX_MODE_PIN 46
@@ -46,9 +46,9 @@
 namespace {
 
 constexpr float LORA_FREQUENCY_MHZ = 915.0;
-constexpr float LORA_BANDWIDTH_KHZ = 125.0;
+constexpr float LORA_BANDWIDTH_KHZ = 500.0;   // was 125.0; SWR05.16 fixes the HAB at 500 kHz
 constexpr uint8_t LORA_SPREADING_FACTOR = 9;
-constexpr uint8_t LORA_CODING_RATE = 7;
+constexpr uint8_t LORA_CODING_RATE = 5;       // was 7
 constexpr uint8_t LORA_SYNC_WORD = 0x12;
 constexpr uint8_t FEM_POWER_PIN = 7;
 constexpr uint8_t FEM_ENABLE_PIN = 2;
@@ -57,7 +57,7 @@ constexpr uint32_t ERROR_LOG_INTERVAL_MS = 30000;
 constexpr uint32_t RADIO_RETRY_INTERVAL_MS = 2000;
 constexpr uint8_t MAX_PACKET_BYTES = 255;
 constexpr size_t MQTT_BUFFER_BYTES = 768;
-constexpr size_t TELEMETRY_BUFFER_BYTES = 512;
+constexpr size_t TELEMETRY_BUFFER_BYTES = hab::TELEMETRY_RECORD_BUFFER_BYTES;
 constexpr size_t QUEUE_CAPACITY = 8;
 constexpr uint32_t SAS_LIFETIME_SECONDS = 3600;
 constexpr uint32_t SAS_REFRESH_SECONDS = 3000;
@@ -90,8 +90,10 @@ bool radioReady = false;
 bool radioInitialized = false;
 bool watchdogReady = false;
 uint32_t lastRadioAttempt = 0;
-uint32_t received = 0;
-uint32_t rejected = 0;
+hab::LinkStats linkStats;
+[[maybe_unused]] bool hasLastPosition = false;
+[[maybe_unused]] hab::PositionPayload lastPosition{};
+[[maybe_unused]] uint32_t lastPositionMs = 0;
 uint32_t dropped = 0;
 float lastRssi = 0;
 float lastSnr = 0;
@@ -296,64 +298,12 @@ bool publishQueuedRecord(QueueHandle_t queue) {
     return true;
 }
 
-class PacketReader {
-public:
-    PacketReader(const char* data, size_t size) : next(data), remaining(size) {}
-
-    int read() {
-        if (!remaining) {
-            return -1;
-        }
-        --remaining;
-        return static_cast<unsigned char>(*next++);
-    }
-
-    size_t readBytes(char* output, size_t count) {
-        count = count < remaining ? count : remaining;
-        memcpy(output, next, count);
-        next += count;
-        remaining -= count;
-        return count;
-    }
-
-private:
-    const char* next;
-    size_t remaining;
-};
-
-bool decodePacket(const char* payload, size_t length, JsonDocument& telemetry) {
-    if (memchr(payload, '\0', length)) {
-        return false;
-    }
-
-    PacketReader reader(payload, length);
-    if (deserializeJson(telemetry, reader) || !telemetry.is<JsonObject>() ||
-        telemetry.size() == 0) {
-        return false;
-    }
-
-    for (int trailing; (trailing = reader.read()) != -1;) {
-        if (trailing != ' ' && trailing != '\t' && trailing != '\r' && trailing != '\n') {
-            return false;
-        }
-    }
-
-    for (const char* field : {"lat", "lon", "alt_m", "temp_c", "pressure_hpa"}) {
-        JsonVariantConst value = telemetry[field];
-        if (!value.isNull() &&
-            (!value.is<double>() || !std::isfinite(value.as<double>()))) {
-            return false;
-        }
-    }
-    return true;
-}
-
 void receivePacket() {
     packetReceived = false;
-    char payload[MAX_PACKET_BYTES];
+    uint8_t payload[MAX_PACKET_BYTES];
     const size_t length = radio.getPacketLength();
     const int state = (length && length <= sizeof(payload))
-        ? radio.readData(reinterpret_cast<uint8_t*>(payload), length)
+        ? radio.readData(payload, length)
         : RADIOLIB_ERR_NONE;
     const float rssi = radio.getRSSI();
     const float snr = radio.getSNR();
@@ -366,22 +316,44 @@ void receivePacket() {
     }
 
     JsonDocument telemetry;
+    hab::DecodedFrame decoded;
     if (state != RADIOLIB_ERR_NONE || !length || length > sizeof(payload) ||
-        !decodePacket(payload, length, telemetry)) {
-        ++rejected;
+        !hab::build_record(payload, length, rssi, snr, telemetry, decoded)) {
+        ++linkStats.rejected;
         logError(ErrorCode::InvalidPacket, "LORA_PACKET_REJECTED", state);
         return;
     }
 
-    ++received;
+    linkStats.record(decoded);
     lastRssi = rssi;
     lastSnr = snr;
-    telemetry["source"] = "hab";
-    telemetry["rssi"] = rssi;
-    telemetry["snr"] = snr;
-    Serial.print("Received HAB telemetry: ");
+    if (decoded.kind == hab::FrameKind::Position) {
+        hasLastPosition = true;
+        lastPosition = decoded.position;
+        lastPositionMs = millis();
+    }
+
+    Serial.print("Received HAB frame: ");
     serializeJson(telemetry, Serial);
     Serial.println();
+    if (decoded.kind == hab::FrameKind::Telemetry) {
+        const hab::TelemetryLayout1& t = decoded.telemetry;
+        Serial.printf("  IMU accel (m/s^2): [%.3f, %.3f, %.3f]  mag (T): [%.6e, %.6e, %.6e]\n",
+                      t.accel_mps2[0], t.accel_mps2[1], t.accel_mps2[2],
+                      t.mag_t[0], t.mag_t[1], t.mag_t[2]);
+    }
+    if (decoded.header.version == hab::PROTOCOL_VERSION_1) {
+        Serial.printf("  Link: session=%u seq=%lu lost=%lu rx=%lu (T:%lu P:%lu U:%lu) bad=%lu\n",
+                      linkStats.last_session_id,
+                      static_cast<unsigned long>(linkStats.last_seq),
+                      static_cast<unsigned long>(linkStats.lost),
+                      static_cast<unsigned long>(linkStats.received()),
+                      static_cast<unsigned long>(linkStats.telemetry),
+                      static_cast<unsigned long>(linkStats.position),
+                      static_cast<unsigned long>(linkStats.unknown),
+                      static_cast<unsigned long>(linkStats.rejected));
+    }
+
     if (!enqueue(telemetry)) {
         ++dropped;
         logError(ErrorCode::QueueFull, "TELEMETRY_NOT_QUEUED");
@@ -571,7 +543,7 @@ void loop() {
     if (displayReady && now - lastDisplayUpdate >= 1000) {
         lastDisplayUpdate = now;
         showGroundStatus(radioReady ? "915 MHz RX" : "radio error", cloudStatusText(),
-                         received, rejected, dropped, lastRssi, lastSnr);
+                         linkStats.received(), linkStats.rejected, dropped, lastRssi, lastSnr);
     }
     delay(2);
 }
