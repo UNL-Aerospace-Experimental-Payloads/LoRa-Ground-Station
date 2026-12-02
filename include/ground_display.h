@@ -26,6 +26,10 @@ struct GroundStatus {
     hab::PositionPayload lastPosition{};
     uint32_t positionHeardAgoSec = 0;
 
+    bool hasTelemetry = false;
+    hab::TelemetryLayout1 telemetry{};
+    uint32_t telemetryHeardAgoSec = 0;
+
     uint8_t page = 0;
 };
 

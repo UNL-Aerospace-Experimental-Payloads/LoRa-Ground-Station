@@ -63,6 +63,7 @@ constexpr uint32_t ERROR_LOG_INTERVAL_MS = 30000;
 constexpr uint32_t RADIO_RETRY_INTERVAL_MS = 2000;
 constexpr uint32_t DISPLAY_REFRESH_INTERVAL_MS = 1000;
 constexpr uint32_t DISPLAY_PAGE_INTERVAL_MS = 3000;
+constexpr uint32_t TELEMETRY_SUMMARY_INTERVAL_MS = 10000;
 constexpr uint8_t MAX_PACKET_BYTES = 255;
 constexpr size_t MQTT_BUFFER_BYTES = 768;
 constexpr size_t TELEMETRY_BUFFER_BYTES = hab::TELEMETRY_RECORD_BUFFER_BYTES;
@@ -106,6 +107,12 @@ bool radioInitialized = false;
 bool watchdogReady = false;
 uint32_t lastRadioAttempt = 0;
 hab::LinkStats linkStats;
+hab::DecodedFrame latestTelemetry{};
+uint32_t lastTelemetryMs = 0;
+float telemetryRssi = 0;
+float telemetrySnr = 0;
+uint32_t telemetrySampleCount = 0;
+uint32_t summaryWindowStartedMs = 0;
 bool hasLastPosition = false;
 hab::PositionPayload lastPosition{};
 uint32_t lastPositionMs = 0;
@@ -460,6 +467,33 @@ bool publishQueuedRecord(QueueHandle_t queue) {
     return true;
 }
 
+void queueHabRecord(JsonDocument& record, hab::FrameKind kind) {
+    if (cloudStatus.load() == CloudStatus::Unconfigured) {
+        return;
+    }
+    if (!enqueue(record, kind)) {
+        ++dropped;
+        logError(ErrorCode::QueueFull, "TELEMETRY_NOT_QUEUED");
+    }
+}
+
+void queueTelemetrySummaryWhenDue(uint32_t now) {
+    if (now - summaryWindowStartedMs < TELEMETRY_SUMMARY_INTERVAL_MS) {
+        return;
+    }
+    summaryWindowStartedMs += ((now - summaryWindowStartedMs) / TELEMETRY_SUMMARY_INTERVAL_MS) *
+                              TELEMETRY_SUMMARY_INTERVAL_MS;
+    if (!telemetrySampleCount) {
+        return;
+    }
+
+    JsonDocument summary;
+    hab::build_compact_record(latestTelemetry, telemetryRssi, telemetrySnr, summary);
+    summary["sample_count"] = telemetrySampleCount;
+    queueHabRecord(summary, hab::FrameKind::Telemetry);
+    telemetrySampleCount = 0;
+}
+
 void receivePacket() {
     packetReceived = false;
     uint8_t payload[MAX_PACKET_BYTES];
@@ -477,10 +511,9 @@ void receivePacket() {
         logError(ErrorCode::Radio, "LORA_RESTART_FAILED", restartState);
     }
 
-    JsonDocument telemetry;
     hab::DecodedFrame decoded;
     if (state != RADIOLIB_ERR_NONE || !length || length > sizeof(payload) ||
-        !hab::build_record(payload, length, rssi, snr, telemetry, decoded)) {
+        !hab::decode_frame(payload, length, decoded)) {
         ++linkStats.rejected;
         logError(ErrorCode::InvalidPacket, "LORA_PACKET_REJECTED", state);
         return;
@@ -494,10 +527,26 @@ void receivePacket() {
         lastPosition = decoded.position;
         lastPositionMs = millis();
     }
+    if (decoded.kind == hab::FrameKind::Telemetry) {
+        if (decoded.header.vehicle_id != latestTelemetry.header.vehicle_id ||
+            decoded.header.session_id != latestTelemetry.header.session_id) {
+            telemetrySampleCount = 0;
+        }
+        latestTelemetry = decoded;
+        lastTelemetryMs = millis();
+        telemetryRssi = rssi;
+        telemetrySnr = snr;
+        ++telemetrySampleCount;
+    }
 
+    JsonDocument record;
+    hab::build_compact_record(decoded, rssi, snr, record);
     Serial.print("Received HAB frame: ");
-    serializeJson(telemetry, Serial);
+    serializeJson(record, Serial);
     Serial.println();
+#ifdef HAB_LOG_RAW_FRAMES
+    Serial.printf("HAB frame base64: %s\n", hab::base64_encode(payload, length).c_str());
+#endif
     if (decoded.kind == hab::FrameKind::Telemetry) {
         const hab::TelemetryLayout1& t = decoded.telemetry;
         Serial.printf("  IMU accel (m/s^2): [%.3f, %.3f, %.3f]  mag (T): [%.6e, %.6e, %.6e]\n",
@@ -516,9 +565,8 @@ void receivePacket() {
                       static_cast<unsigned long>(linkStats.rejected));
     }
 
-    if (!enqueue(telemetry, decoded.kind)) {
-        ++dropped;
-        logError(ErrorCode::QueueFull, "TELEMETRY_NOT_QUEUED");
+    if (decoded.kind != hab::FrameKind::Telemetry) {
+        queueHabRecord(record, decoded.kind);
     }
 }
 
@@ -692,9 +740,9 @@ void loop() {
         esp_task_wdt_reset();
     }
 
-    const uint32_t now = millis();
-    if (!radioReady && now - lastRadioAttempt >= RADIO_RETRY_INTERVAL_MS) {
-        lastRadioAttempt = now;
+    const uint32_t radioCheckMs = millis();
+    if (!radioReady && radioCheckMs - lastRadioAttempt >= RADIO_RETRY_INTERVAL_MS) {
+        lastRadioAttempt = radioCheckMs;
         const int state = startRadio();
         radioReady = state == RADIOLIB_ERR_NONE;
         if (radioReady) {
@@ -703,16 +751,18 @@ void loop() {
             logError(ErrorCode::Radio, "LORA_START_FAILED", state);
         }
     }
+    queueTelemetrySummaryWhenDue(millis());
     if (radioReady && packetReceived) {
         receivePacket();
     }
 
+    const uint32_t now = millis();
     static uint32_t lastDisplayUpdate = 0;
     static uint32_t lastPageSwitch = 0;
     static uint8_t displayPage = 0;
     if (now - lastPageSwitch >= DISPLAY_PAGE_INTERVAL_MS) {
         lastPageSwitch = now;
-        displayPage = (displayPage + 1) % 2;
+        displayPage = (displayPage + 1) % 3;
     }
     if (displayReady && now - lastDisplayUpdate >= DISPLAY_REFRESH_INTERVAL_MS) {
         lastDisplayUpdate = now;
@@ -735,6 +785,9 @@ void loop() {
         status.hasLastPosition = hasLastPosition;
         status.lastPosition = lastPosition;
         status.positionHeardAgoSec = hasLastPosition ? (now - lastPositionMs) / 1000U : 0U;
+        status.hasTelemetry = latestTelemetry.kind == hab::FrameKind::Telemetry;
+        status.telemetry = latestTelemetry.telemetry;
+        status.telemetryHeardAgoSec = status.hasTelemetry ? (now - lastTelemetryMs) / 1000U : 0U;
         status.page = displayPage;
         showGroundStatus(status);
     }

@@ -2,6 +2,7 @@
 
 #include <Wire.h>
 #include <Adafruit_SSD1306.h>
+#include <cmath>
 
 namespace {
 Adafruit_SSD1306 display(128, 64, &Wire, -1);
@@ -10,9 +11,11 @@ constexpr uint8_t OLED_SDA = 17;
 constexpr uint8_t OLED_SCL = 18;
 constexpr uint8_t OLED_RST = 21;
 constexpr uint8_t VEXT_CTRL = 36;
+constexpr uint32_t TELEMETRY_STALE_SEC = 6;
+constexpr uint32_t POSITION_STALE_SEC = 30;
 
 void drawLinkPage(const GroundStatus& status) {
-    display.println("TELEMETRY TITANS 1/2");
+    display.println("TELEMETRY TITANS 1/3");
     display.printf("LoRa: %s\n", status.radio);
     display.printf("Azure: %s\n", status.cloud);
     display.printf("RX %lu Bad %lu Unk %lu\n",
@@ -52,7 +55,7 @@ void drawLinkPage(const GroundStatus& status) {
 }
 
 void drawPositionPage(const GroundStatus& status) {
-    display.println("HAB POSITION     2/2");
+    display.println("HAB POSITION     2/3");
     if (!status.hasLastPosition) {
         display.println();
         display.println("no position yet");
@@ -69,7 +72,8 @@ void drawPositionPage(const GroundStatus& status) {
     }
 
     if (posState == hab::PositionState::Current) {
-        display.println("STATUS: CURRENT");
+        display.println(status.positionHeardAgoSec >= POSITION_STALE_SEC ? "STATUS: STALE FIX"
+                                                                        : "STATUS: CURRENT");
     } else if (pos.age_s == hab::POS_AGE_UNKNOWN) {
         display.println("LAST (age ?)");
     } else {
@@ -83,6 +87,40 @@ void drawPositionPage(const GroundStatus& status) {
     display.printf("Alt: %.1f m\n", static_cast<double>(pos.alt_mm) / 1000.0);
     display.printf("Fix %u  Sats %u\n", pos.fix_type, pos.sats);
     display.printf("Heard %lus ago", static_cast<unsigned long>(status.positionHeardAgoSec));
+}
+
+void drawAxes(const float (&values)[3], double scale, int decimals) {
+    for (float value : values) {
+        if (std::isfinite(value)) {
+            display.printf("%7.*f", decimals, static_cast<double>(value) * scale);
+        } else {
+            display.print("     --");
+        }
+    }
+    display.println();
+}
+
+void drawSensorsPage(const GroundStatus& status) {
+    display.println("HAB SENSORS      3/3");
+    if (!status.hasTelemetry) {
+        display.println("NO DATA");
+        return;
+    }
+
+    const hab::TelemetryLayout1& telemetry = status.telemetry;
+    display.printf("%s %lus ago\n",
+                   status.telemetryHeardAgoSec >= TELEMETRY_STALE_SEC ? "STALE" : "Heard",
+                   static_cast<unsigned long>(status.telemetryHeardAgoSec));
+    display.printf("Temp %.2f C\n", telemetry.temp_c_x100 / 100.0);
+    if (std::isfinite(telemetry.pressure_pa) && telemetry.pressure_pa > 0) {
+        display.printf("Pres %.1f hPa\n", telemetry.pressure_pa / 100.0);
+    } else {
+        display.println("Pres -- hPa");
+    }
+    display.println("Accel XYZ m/s2");
+    drawAxes(telemetry.accel_mps2, 1.0, 1);
+    display.println("Mag XYZ uT");
+    drawAxes(telemetry.mag_t, 1e6, 1);
 }
 }
 
@@ -149,6 +187,8 @@ void showGroundStatus(const GroundStatus& status) {
     display.setTextWrap(false);
     if (status.page == 1) {
         drawPositionPage(status);
+    } else if (status.page == 2) {
+        drawSensorsPage(status);
     } else {
         drawLinkPage(status);
     }
