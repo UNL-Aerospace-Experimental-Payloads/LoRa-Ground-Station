@@ -35,7 +35,15 @@ for setting, field in {
         settings[setting] = connection[field]
 
 lines = ["#pragma once"]
-for name in ("WIFI_SSID", "WIFI_PASSWORD", "IOTHUB_HOSTNAME", "IOTHUB_DEVICE_ID", "IOTHUB_DEVICE_KEY"):
+for name in (
+    "WIFI_SSID",
+    "WIFI_PASSWORD",
+    "WIFI_EAP_USERNAME",
+    "WIFI_EAP_IDENTITY",
+    "IOTHUB_HOSTNAME",
+    "IOTHUB_DEVICE_ID",
+    "IOTHUB_DEVICE_KEY",
+):
     if name in settings:
         # Use byte escapes so quotes, backslashes, and UTF-8 pass through C++ unchanged.
         value = "".join(f"\\{byte:03o}" for byte in settings[name].encode("utf-8"))

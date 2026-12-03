@@ -39,6 +39,13 @@
 #ifndef WIFI_PASSWORD
 #define WIFI_PASSWORD ""
 #endif
+// Set WIFI_EAP_USERNAME for WPA2-Enterprise (PEAP/MSCHAPv2) networks such as eduroam.
+#ifndef WIFI_EAP_USERNAME
+#define WIFI_EAP_USERNAME ""
+#endif
+#ifndef WIFI_EAP_IDENTITY
+#define WIFI_EAP_IDENTITY ""
+#endif
 #ifndef IOTHUB_HOSTNAME
 #define IOTHUB_HOSTNAME ""
 #endif
@@ -612,7 +619,14 @@ void connectToAzureWhenReady() {
 void cloudTask(void*) {
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
-    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    if (WIFI_EAP_USERNAME[0]) {
+        // No CA certificate is supplied, so the RADIUS server certificate is not validated.
+        WiFi.begin(WIFI_SSID, WPA2_AUTH_PEAP,
+                   WIFI_EAP_IDENTITY[0] ? WIFI_EAP_IDENTITY : WIFI_EAP_USERNAME,
+                   WIFI_EAP_USERNAME, WIFI_PASSWORD);
+    } else {
+        WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    }
     configTime(0, 0, "pool.ntp.org", "time.nist.gov");
 
     tlsClient.setCACert(AZURE_ROOT_CA);
