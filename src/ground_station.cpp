@@ -616,7 +616,27 @@ void connectToAzureWhenReady() {
     Serial.println("Connected to Azure IoT Hub.");
 }
 
+// Logs Wi-Fi association events to Serial. Runs on the Wi-Fi event task, so it only
+// prints (no queues). The disconnect reason shows why a connection failed, e.g.
+// 2/15/202 = auth failure, 201 = AP not found, 204 = handshake timeout.
+void onWiFiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
+    switch (event) {
+        case ARDUINO_EVENT_WIFI_STA_CONNECTED:
+            Serial.printf("WiFi associated (channel %u)\n", info.wifi_sta_connected.channel);
+            break;
+        case ARDUINO_EVENT_WIFI_STA_GOT_IP:
+            Serial.printf("WiFi got IP %s\n", WiFi.localIP().toString().c_str());
+            break;
+        case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
+            Serial.printf("WiFi disconnected, reason=%u\n", info.wifi_sta_disconnected.reason);
+            break;
+        default:
+            break;
+    }
+}
+
 void cloudTask(void*) {
+    WiFi.onEvent(onWiFiEvent);
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
     if (WIFI_EAP_USERNAME[0]) {
