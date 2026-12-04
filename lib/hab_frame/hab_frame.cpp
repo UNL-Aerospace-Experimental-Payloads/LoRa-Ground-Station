@@ -46,13 +46,6 @@ void set_fixed(JsonDocument& doc, const char* key, double value, int decimals) {
     }
 }
 
-void append_radio_and_raw(JsonDocument& out, float rssi, float snr, const uint8_t* frame, size_t len) {
-    out["source"] = "hab";
-    set_fixed(out, "rssi", static_cast<double>(rssi), 1);
-    set_fixed(out, "snr", static_cast<double>(snr), 2);
-    out["raw"] = base64_encode(frame, len);
-}
-
 void decode_telemetry_layout1(const uint8_t* payload, TelemetryLayout1& out) {
     out.layout = payload[0];
     out.pressure_pa = read_f32_le(payload + 1);
@@ -82,8 +75,7 @@ void decode_position_payload(const uint8_t* payload, PositionPayload& out) {
     out.age_s = read_u16_le(payload + 21);
 }
 
-void build_telemetry_record(const DecodedFrame& decoded, float rssi, float snr, const uint8_t* frame,
-                            size_t len, JsonDocument& out) {
+void build_telemetry_record(const DecodedFrame& decoded, JsonDocument& out) {
     const FrameHeader& hdr = decoded.header;
     const TelemetryLayout1& t = decoded.telemetry;
 
@@ -115,12 +107,9 @@ void build_telemetry_record(const DecodedFrame& decoded, float rssi, float snr, 
     if (format_utc_iso8601(t.gps_utc, ts, sizeof(ts))) {
         out["ts"] = ts;
     }
-
-    append_radio_and_raw(out, rssi, snr, frame, len);
 }
 
-void build_position_record(const DecodedFrame& decoded, float rssi, float snr, const uint8_t* frame,
-                           size_t len, JsonDocument& out) {
+void build_position_record(const DecodedFrame& decoded, JsonDocument& out) {
     const FrameHeader& hdr = decoded.header;
     const PositionPayload& p = decoded.position;
     const PositionState pos_state = p.state();
@@ -162,12 +151,9 @@ void build_position_record(const DecodedFrame& decoded, float rssi, float snr, c
     if (pos_state != PositionState::None && p.age_s != POS_AGE_UNKNOWN) {
         out["age_s"] = p.age_s;
     }
-
-    append_radio_and_raw(out, rssi, snr, frame, len);
 }
 
-void build_unknown_record(const DecodedFrame& decoded, float rssi, float snr, const uint8_t* frame,
-                          size_t len, JsonDocument& out) {
+void build_unknown_record(const DecodedFrame& decoded, JsonDocument& out) {
     const FrameHeader& hdr = decoded.header;
 
     out["pkt"] = "unknown";
@@ -179,9 +165,7 @@ void build_unknown_record(const DecodedFrame& decoded, float rssi, float snr, co
         out["seq"] = hdr.seq;
         out["tick"] = hdr.tick;
     }
-    out["len"] = static_cast<uint32_t>(len);
-
-    append_radio_and_raw(out, rssi, snr, frame, len);
+    out["len"] = static_cast<uint32_t>(decoded.frame_len);
 }
 
 }  // namespace
@@ -341,27 +325,38 @@ bool decode_frame(const uint8_t* frame, size_t len, DecodedFrame& out) {
     return true;
 }
 
-bool build_record(const uint8_t* frame, size_t len, float rssi, float snr, JsonDocument& out,
-                  DecodedFrame& decoded_out) {
+bool build_compact_record(const DecodedFrame& decoded, float rssi, float snr, JsonDocument& out) {
     out.clear();
-    if (!decode_frame(frame, len, decoded_out)) {
-        return false;
-    }
-
-    switch (decoded_out.kind) {
+    switch (decoded.kind) {
         case FrameKind::Telemetry:
-            build_telemetry_record(decoded_out, rssi, snr, frame, len, out);
-            return !out.overflowed();
+            build_telemetry_record(decoded, out);
+            break;
         case FrameKind::Position:
-            build_position_record(decoded_out, rssi, snr, frame, len, out);
-            return !out.overflowed();
+            build_position_record(decoded, out);
+            break;
         case FrameKind::Unknown:
-            build_unknown_record(decoded_out, rssi, snr, frame, len, out);
-            return !out.overflowed();
+            build_unknown_record(decoded, out);
+            break;
         case FrameKind::Rejected:
             return false;
     }
-    return false;
+    out["source"] = "hab";
+    set_fixed(out, "rssi", static_cast<double>(rssi), 1);
+    set_fixed(out, "snr", static_cast<double>(snr), 2);
+    return !out.overflowed();
+}
+
+bool build_record(const uint8_t* frame, size_t len, float rssi, float snr, JsonDocument& out,
+                  DecodedFrame& decoded_out) {
+    if (!decode_frame(frame, len, decoded_out)) {
+        out.clear();
+        return false;
+    }
+    if (!build_compact_record(decoded_out, rssi, snr, out)) {
+        return false;
+    }
+    out["raw"] = base64_encode(frame, len);
+    return !out.overflowed();
 }
 
 bool build_record(const uint8_t* frame, size_t len, float rssi, float snr, JsonDocument& out) {

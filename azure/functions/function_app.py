@@ -46,6 +46,7 @@ NUMERIC_FIELDS = {
     "session_id": "SessionId",
     "vel_down_mps": "VelDownMps",
     "age_s": "AgeS",
+    "sample_count": "SampleCount",
 }
 
 _credential = DefaultAzureCredential()

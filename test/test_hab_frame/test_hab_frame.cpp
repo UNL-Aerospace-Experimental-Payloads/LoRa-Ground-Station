@@ -171,6 +171,21 @@ void test_golden_frames() {
             TEST_ASSERT_EQUAL_STRING_MESSAGE(entry["raw_base64"].as<const char*>(),
                                              reparsed["raw"].as<const char*>(), name);
         }
+
+        hab::DecodedFrame decoded;
+        TEST_ASSERT_TRUE_MESSAGE(hab::decode_frame(bytes.data(), bytes.size(), decoded), name);
+        TEST_ASSERT_TRUE_MESSAGE(hab::build_compact_record(decoded, rssi, snr, record), name);
+        TEST_ASSERT_TRUE_MESSAGE(record["raw"].isNull(), name);
+        TEST_ASSERT_LESS_THAN_UINT_MESSAGE(512, measureJson(record), name);
+
+        json_str.clear();
+        serializeJson(record, json_str);
+        TEST_ASSERT_FALSE_MESSAGE(deserializeJson(reparsed, json_str), name);
+        JsonDocument compact_expected;
+        compact_expected.set(entry["expected"]);
+        compact_expected.remove("raw");
+        assert_json_matches_expected(compact_expected.as<JsonObjectConst>(),
+                                     reparsed.as<JsonObjectConst>(), name);
     }
 }
 

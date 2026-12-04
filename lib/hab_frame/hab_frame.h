@@ -116,7 +116,10 @@ FrameKind classify_frame(const uint8_t* frame, size_t len);
 /** Validates and decodes a binary HAB frame into a DecodedFrame struct. */
 bool decode_frame(const uint8_t* frame, size_t len, DecodedFrame& out);
 
-/** Validates, decodes, and serializes a HAB frame into the JSON document expected by Azure. */
+/** Serializes the decoded fields and radio metadata without the original frame bytes. */
+bool build_compact_record(const DecodedFrame& decoded, float rssi, float snr, JsonDocument& out);
+
+/** Validates, decodes, and serializes a HAB frame with its original bytes. */
 bool build_record(const uint8_t* frame, size_t len, float rssi, float snr, JsonDocument& out);
 
 /** Overload that also populates decoded_out with the parsed frame metadata and structs. */
