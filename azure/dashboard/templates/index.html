@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#101820">
+    <title>HAB Telemetry | LoRa Ground Station</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='dashboard.css') }}">
+    <script defer src="{{ url_for('static', filename='dashboard.js') }}"></script>
+  </head>
+  <body>
+    <main class="page-shell">
+      <header class="topbar">
+        <div>
+          <p class="eyebrow">LoRa Ground Station</p>
+          <h1>HAB Telemetry</h1>
+          <p class="subtitle">Live and recorded flight data</p>
+        </div>
+        <div class="status-block">
+          <span id="connection-dot" class="status-dot" aria-hidden="true"></span>
+          <span id="connection-status" role="status" aria-live="polite">Connecting to telemetry…</span>
+        </div>
+      </header>
+
+      <section class="toolbar" aria-label="Telemetry controls">
+        <label>
+          History window
+          <select id="hours-select">
+            <option value="1">Last hour</option>
+            <option value="6">Last 6 hours</option>
+            <option value="24" selected>Last 24 hours</option>
+            <option value="72">Last 3 days</option>
+            <option value="168">Last 7 days</option>
+          </select>
+        </label>
+        <label>
+          Flight session
+          <select id="session-select" disabled>
+            <option value="">Loading sessions…</option>
+          </select>
+        </label>
+        <label class="live-control">
+          <input id="live-toggle" type="checkbox" checked>
+          Live updates
+        </label>
+        <button id="refresh-button" class="button button-secondary" type="button">Refresh</button>
+        <a id="export-button" class="button button-primary disabled" aria-disabled="true">Export session CSV</a>
+      </section>
+
+      <p id="notice" class="notice" role="status" hidden></p>
+
+      <section class="metric-grid" aria-label="Latest readings">
+        <article class="metric-card">
+          <span class="metric-label">Altitude</span>
+          <strong id="metric-altitude" class="metric-value">—</strong>
+          <span class="metric-unit">meters</span>
+        </article>
+        <article class="metric-card">
+          <span class="metric-label">Temperature</span>
+          <strong id="metric-temperature" class="metric-value">—</strong>
+          <span class="metric-unit">°C</span>
+        </article>
+        <article class="metric-card">
+          <span class="metric-label">Pressure</span>
+          <strong id="metric-pressure" class="metric-value">—</strong>
+          <span class="metric-unit">hPa</span>
+        </article>
+        <article class="metric-card">
+          <span class="metric-label">Packets in session</span>
+          <strong id="metric-packets" class="metric-value">—</strong>
+          <span class="metric-unit">stored records</span>
+        </article>
+        <article class="metric-card position-card">
+          <span class="metric-label">Latest position</span>
+          <strong id="metric-position" class="metric-value position-value">—</strong>
+          <span class="metric-unit">latitude, longitude</span>
+        </article>
+      </section>
+
+      <section class="chart-grid" aria-label="Telemetry charts">
+        <article class="panel chart-panel">
+          <div class="panel-heading">
+            <div><p class="eyebrow">Flight profile</p><h2>Altitude</h2></div>
+            <span class="chart-unit">m</span>
+          </div>
+          <canvas id="chart-altitude" role="img" aria-label="Altitude over time"></canvas>
+        </article>
+        <article class="panel chart-panel">
+          <div class="panel-heading">
+            <div><p class="eyebrow">Environment</p><h2>Temperature</h2></div>
+            <span class="chart-unit">°C</span>
+          </div>
+          <canvas id="chart-temperature" role="img" aria-label="Temperature over time"></canvas>
+        </article>
+        <article class="panel chart-panel">
+          <div class="panel-heading">
+            <div><p class="eyebrow">Environment</p><h2>Pressure</h2></div>
+            <span class="chart-unit">hPa</span>
+          </div>
+          <canvas id="chart-pressure" role="img" aria-label="Pressure over time"></canvas>
+        </article>
+        <article class="panel chart-panel">
+          <div class="panel-heading">
+            <div><p class="eyebrow">GPS</p><h2>Flight track</h2></div>
+            <span class="chart-unit">latitude / longitude</span>
+          </div>
+          <canvas id="chart-track" role="img" aria-label="GPS latitude and longitude flight track"></canvas>
+        </article>
+      </section>
+
+      <section class="panel records-panel">
+        <div class="panel-heading records-heading">
+          <div><p class="eyebrow">Selected session</p><h2>Recent records</h2></div>
+          <span id="record-count" class="record-count">No records</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Timestamp (UTC)</th>
+                <th scope="col">Type</th>
+                <th scope="col">Sequence</th>
+                <th scope="col">Altitude (m)</th>
+                <th scope="col">Temperature (°C)</th>
+                <th scope="col">GPS (lat, lon)</th>
+                <th scope="col">RSSI (dBm)</th>
+              </tr>
+            </thead>
+            <tbody id="records-body">
+              <tr><td class="empty-row" colspan="7">Waiting for telemetry…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <footer>Times use device timestamps when available; otherwise the Azure receive time is shown.</footer>
+    </main>
+  </body>
+</html>

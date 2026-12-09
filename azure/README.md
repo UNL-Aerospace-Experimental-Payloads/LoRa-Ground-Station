@@ -2,7 +2,7 @@
 
 ```
 HAB (Teensy 4.1) --LoRa 915 MHz--> Ground station (ESP32) --MQTT--> IoT Hub
-IoT Hub --> Function: ingest_telemetry --> Table Storage (Telemetry) --> matplotlib web app
+IoT Hub --> Function: ingest_telemetry --> Table Storage (Telemetry) --> Flask dashboard
 Web app / you --> Function: send_command --> IoT Hub direct method --> ESP32 --LoRa--> HAB
 Function: predict_landing (stub) reads recent HAB fixes from the Telemetry table
 ```
@@ -36,15 +36,54 @@ Commands use a direct method (default name `relayToHab`) that the ESP32 firmware
 | `PacketKind` | String from `pkt` (`telemetry`, `position`, `unknown`); omitted when not sent |
 | `DeviceId`, `RawPayload` | Sending device and original JSON body |
 
-Reading it from the matplotlib app (requires `DATA_READER_OBJECT_ID` to be set to your object ID; shared keys are disabled):
+## Telemetry dashboard
+
+The Flask dashboard in [`dashboard/`](dashboard/) reads the `hab` partition with
+`DefaultAzureCredential`; it does not use storage account keys. It shows the latest session,
+live sensor charts and GPS track, lets you browse sessions from the selected history window,
+and exports the selected session's stored table rows as CSV. Queries are limited to seven days
+and 20,000 rows per request.
+
+1. Copy `azure/example.env` to `azure/.env` and set `TELEMETRY_TABLE_ENDPOINT` and
+   `TELEMETRY_TABLE_NAME` from the deployment outputs.
+2. Set `DATA_READER_OBJECT_ID` to the Entra object ID for the user who will run the dashboard,
+   then deploy the Bicep resources so that user receives the **Storage Table Data Reader** role.
+   The role assignment is optional in Bicep and is not applied until the infrastructure is
+   deployed again.
+3. Sign in locally with `az login` as that user.
+4. In PowerShell, create an environment and start the app:
+
+   ```powershell
+   py -3.12 -m venv azure\dashboard\.venv
+   azure\dashboard\.venv\Scripts\python -m pip install -r azure\dashboard\requirements.txt
+   azure\dashboard\.venv\Scripts\python azure\dashboard\app.py
+   ```
+
+5. Open <http://127.0.0.1:5000>.
+
+Run the dashboard tests from PowerShell with:
+
+```powershell
+Push-Location azure\dashboard
+.\.venv\Scripts\python -m unittest discover -s tests -v
+Pop-Location
+```
+
+The app binds to localhost and has no separate web sign-in layer; keep it local unless it is
+deployed behind an Entra-authenticated web host. The same credential chain supports a managed
+identity if one is configured for a future hosted deployment.
+
+The dashboard uses the table's inverted-time `RowKey` range to avoid scanning older history.
+Malformed `RawPayload` JSON is logged and the record is still shown using any stored columns.
+
+The underlying table can also be queried directly (requires the same Table Data Reader role):
 
 ```python
-import pandas as pd
 from azure.data.tables import TableClient
 from azure.identity import DefaultAzureCredential
 
 table = TableClient(endpoint="https://loragsst.table.core.windows.net/", table_name="Telemetry", credential=DefaultAzureCredential())
-df = pd.DataFrame(table.query_entities("PartitionKey eq 'hab'")).sort_values("EnqueuedTimeUtc")
+entities = table.query_entities("PartitionKey eq 'hab'")
 ```
 
 ## One-time setup
