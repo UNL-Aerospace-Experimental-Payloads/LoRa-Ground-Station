@@ -20,7 +20,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from functools import lru_cache
 from itertools import islice
-from typing import Any
+from typing import Any, List
 
 import azure.functions as func
 import requests
@@ -69,7 +69,7 @@ def _telemetry_table() -> TableClient:
     consumer_group="%IOTHUB_CONSUMER_GROUP%",
     cardinality=func.Cardinality.MANY,
 )
-def ingest_telemetry(events: list[func.EventHubEvent]) -> None:
+def ingest_telemetry(events: List[func.EventHubEvent]) -> None:  # the worker rejects built-in list[...] here
     """Writes device-to-cloud messages from IoT Hub into the Telemetry table.
 
     Expected JSON body sent by the ESP32 (all fields optional):
