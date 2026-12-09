@@ -103,6 +103,19 @@ resource iotHub 'Microsoft.Devices/IotHubs@2023-06-30' = {
       maxDeliveryCount: 10
       defaultTtlAsIso8601: 'PT1H'
     }
+    // With no custom routes, the fallback route is what delivers device messages to the built-in
+    // 'events' endpoint that ingest_telemetry reads. If it is disabled, IoT Hub drops every message.
+    routing: {
+      fallbackRoute: {
+        name: '$fallback'
+        source: 'DeviceMessages'
+        condition: 'true'
+        endpointNames: [
+          'events'
+        ]
+        isEnabled: true
+      }
+    }
   }
 }
 
