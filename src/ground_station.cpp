@@ -39,6 +39,13 @@
 #ifndef WIFI_PASSWORD
 #define WIFI_PASSWORD ""
 #endif
+// Set WIFI_EAP_USERNAME for WPA2-Enterprise (PEAP/MSCHAPv2) networks such as eduroam.
+#ifndef WIFI_EAP_USERNAME
+#define WIFI_EAP_USERNAME ""
+#endif
+#ifndef WIFI_EAP_IDENTITY
+#define WIFI_EAP_IDENTITY ""
+#endif
 #ifndef IOTHUB_HOSTNAME
 #define IOTHUB_HOSTNAME ""
 #endif
@@ -609,10 +616,37 @@ void connectToAzureWhenReady() {
     Serial.println("Connected to Azure IoT Hub.");
 }
 
+// Logs Wi-Fi association events to Serial. Runs on the Wi-Fi event task, so it only
+// prints (no queues). The disconnect reason shows why a connection failed, e.g.
+// 2/15/202 = auth failure, 201 = AP not found, 204 = handshake timeout.
+void onWiFiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
+    switch (event) {
+        case ARDUINO_EVENT_WIFI_STA_CONNECTED:
+            Serial.printf("WiFi associated (channel %u)\n", info.wifi_sta_connected.channel);
+            break;
+        case ARDUINO_EVENT_WIFI_STA_GOT_IP:
+            Serial.printf("WiFi got IP %s\n", WiFi.localIP().toString().c_str());
+            break;
+        case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
+            Serial.printf("WiFi disconnected, reason=%u\n", info.wifi_sta_disconnected.reason);
+            break;
+        default:
+            break;
+    }
+}
+
 void cloudTask(void*) {
+    WiFi.onEvent(onWiFiEvent);
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
-    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    if (WIFI_EAP_USERNAME[0]) {
+        // No CA certificate is supplied, so the RADIUS server certificate is not validated.
+        WiFi.begin(WIFI_SSID, WPA2_AUTH_PEAP,
+                   WIFI_EAP_IDENTITY[0] ? WIFI_EAP_IDENTITY : WIFI_EAP_USERNAME,
+                   WIFI_EAP_USERNAME, WIFI_PASSWORD);
+    } else {
+        WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    }
     configTime(0, 0, "pool.ntp.org", "time.nist.gov");
 
     tlsClient.setCACert(AZURE_ROOT_CA);
