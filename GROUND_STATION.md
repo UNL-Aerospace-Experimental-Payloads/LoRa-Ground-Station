@@ -6,7 +6,7 @@ The Heltec WiFi LoRa 32 V4 receives point-to-point 915 MHz LoRa binary frames fr
 
 1. Confirm the Heltec is the 915 MHz model. Check the PCB revision, connect the 915 MHz antenna, and use a USB-C data cable.
 2. For offline RF and OLED tests, leave the firmware credentials unset. For Azure tests, copy `.env.example` to `.env` and fill in the Wi-Fi credentials and ground station device connection string. Alternatively copy `include/secrets.example.h` to `include/secrets.h`. Set the Wi-Fi credentials and the IoT Hub host name, device ID, and symmetric device key. Use the ground station device identity provisioned by [the Azure setup](azure/README.md). For a device connection string, the values are labeled `HostName`, `DeviceId`, and `SharedAccessKey`. Both local credential files are ignored by Git. The header takes precedence when both files exist. For eduroam (WPA2-Enterprise, PEAP/MSCHAPv2), set `WIFI_SSID=eduroam`, `WIFI_EAP_USERNAME` to your TrueYou username (`NUID@nebraska.edu`), and `WIFI_PASSWORD` to your TrueYou password. `WIFI_EAP_IDENTITY=anonymous@nebraska.edu` is optional. The firmware does not validate the RADIUS server certificate.
-3. Run these commands in the PlatformIO terminal. The first target is for V4.2 (GPIO 46 selects FEM receive mode). For V4.3.1 hardware with GPIO 5 for the FEM mode, replace both target arguments with `heltec_wifi_lora_32_v43`. Check the board revision and pinout before selecting a target.
+3. Run these commands in the PlatformIO terminal. The target assumes GPIO 46 selects FEM receive mode. Boards that use a different pin (for example GPIO 5 on V4.3.1) need `-DHELTEC_FEM_RX_MODE_PIN=<pin>` added to `build_flags`.
 
    ```powershell
    pio run -e heltec_wifi_lora_32_v4
