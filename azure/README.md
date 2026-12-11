@@ -78,11 +78,13 @@ Malformed `RawPayload` JSON is logged and the record is still shown using any st
 
 ### Hosted dashboard
 
-The same app is deployed to `https://<PROJECT_NAME>-dash.azurewebsites.net` on a free Linux App
-Service plan. (Static Web Apps isn't available: none of its regions are allowed by the
+The same app is hosted at **<https://lorags-dash.azurewebsites.net>**
+(`https://<PROJECT_NAME>-dash.azurewebsites.net`) on a free Linux App Service plan. (Static Web Apps isn't available: none of its regions are allowed by the
 subscription's region policy.) It reads the table with its own managed identity, which Bicep grants
 **Storage Table Data Reader**. App Service Authentication requires every request to sign in with a
-university Microsoft account, and only people assigned to the app can get in.
+University of Nebraska Microsoft account. Any account in the university tenant can view it;
+accounts from other organizations and personal Microsoft accounts are rejected. The dashboard is
+read-only, but it does show the payload's live GPS position, so share the link with that in mind.
 
 The free plan allows 60 CPU minutes a day and sleeps when idle, so the first load after a quiet
 period takes a few seconds. Each open tab with live updates on polls every 10 seconds, so close
@@ -99,17 +101,20 @@ One-time setup, in PowerShell, signed in with `az login`:
      --web-redirect-uris "https://$dashHost/.auth/login/aad/callback" `
      --enable-id-token-issuance true --query appId -o tsv
    az ad sp create --id $appId
-   # Only users assigned to the app may sign in.
-   az ad sp update --id $appId --set appRoleAssignmentRequired=true
    $appId
    ```
 
 2. Add the printed client ID as the GitHub repo variable `DASHBOARD_AUTH_CLIENT_ID` (and in
    `azure/.env` for local deployments), then run the deploy workflow. The dashboard isn't
    deployed until this variable is set.
-3. Give people access: in the Azure portal, open **Microsoft Entra ID** > **Enterprise
-   applications** > **LoRa Ground Station Dashboard** > **Users and groups** > **Add
-   user/group**. Remove people there to revoke access.
+
+To limit the dashboard to specific people instead, turn on assignment and add them in the Azure
+portal under **Microsoft Entra ID** > **Enterprise applications** > **LoRa Ground Station
+Dashboard** > **Users and groups**:
+
+```powershell
+az ad sp update --id <DASHBOARD_AUTH_CLIENT_ID> --set appRoleAssignmentRequired=true
+```
 
 The underlying table can also be queried directly (requires the same Table Data Reader role):
 

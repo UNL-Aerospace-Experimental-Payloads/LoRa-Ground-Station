@@ -375,7 +375,7 @@ resource dashboardApp 'Microsoft.Web/sites@2024-11-01' = if (deployDashboard) {
 
 // App Service Authentication: every request must be signed in with an account from this tenant.
 // No client secret is configured, so sign-in uses ID tokens; the app registration must allow ID token issuance.
-// Access is limited to specific people with "Assignment required" on the app's enterprise application (see azure/README.md).
+// To limit access to specific people, turn on "Assignment required" on the app's enterprise application (see azure/README.md).
 resource dashboardAuth 'Microsoft.Web/sites/config@2024-11-01' = if (deployDashboard) {
   parent: dashboardApp
   name: 'authsettingsV2'
