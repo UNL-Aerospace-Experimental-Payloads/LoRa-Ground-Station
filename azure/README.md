@@ -2,18 +2,19 @@
 
 ```
 HAB (Teensy 4.1) --LoRa 915 MHz--> Ground station (ESP32) --MQTT--> IoT Hub
-IoT Hub --> Function: ingest_telemetry --> Table Storage (Telemetry) --> Flask dashboard
+IoT Hub --> Function: ingest_telemetry --> Table Storage (Telemetry) --> Flask dashboard (App Service)
 Web app / you --> Function: send_command --> IoT Hub direct method --> ESP32 --LoRa--> HAB
 Function: predict_landing (stub) reads recent HAB fixes from the Telemetry table
 ```
 
 | Path | Purpose |
 | --- | --- |
-| [infra/cloud_resources.bicep](infra/cloud_resources.bicep) | IoT Hub (F1), storage account with the `Telemetry` table, Flex Consumption Function App, App Insights |
+| [infra/cloud_resources.bicep](infra/cloud_resources.bicep) | IoT Hub (F1), storage account with the `Telemetry` table, Flex Consumption Function App, App Insights, dashboard web app (App Service F1) |
 | [infra/cloud_resources.bicepparam](infra/cloud_resources.bicepparam) | Parameters, read from environment variables |
 | [functions/](functions/) | Python v2 Azure Functions |
+| [dashboard/](dashboard/) | Flask telemetry dashboard, run locally or hosted on App Service |
 | [example.env](example.env) | Template for `azure/.env` |
-| [../.github/workflows/deploy.yaml](../.github/workflows/deploy.yaml) | CI/CD: Bicep, device registration, function publish |
+| [../.github/workflows/deploy.yaml](../.github/workflows/deploy.yaml) | CI/CD: Bicep, device registration, function and dashboard publish |
 
 ## Device connectivity
 
@@ -69,12 +70,51 @@ Push-Location azure\dashboard
 Pop-Location
 ```
 
-The app binds to localhost and has no separate web sign-in layer; keep it local unless it is
-deployed behind an Entra-authenticated web host. The same credential chain supports a managed
-identity if one is configured for a future hosted deployment.
+Run locally, the app binds to localhost and has no sign-in of its own. The hosted copy below
+sits behind App Service Authentication.
 
 The dashboard uses the table's inverted-time `RowKey` range to avoid scanning older history.
 Malformed `RawPayload` JSON is logged and the record is still shown using any stored columns.
+
+### Hosted dashboard
+
+The same app is hosted at **<https://lorags-dash.azurewebsites.net>**
+(`https://<PROJECT_NAME>-dash.azurewebsites.net`) on a free Linux App Service plan. (Static Web Apps isn't available: none of its regions are allowed by the
+subscription's region policy.) It reads the table with its own managed identity, which Bicep grants
+**Storage Table Data Reader**. App Service Authentication requires every request to sign in with a
+University of Nebraska Microsoft account. Any account in the university tenant can view it;
+accounts from other organizations and personal Microsoft accounts are rejected. The dashboard is
+read-only, but it does show the payload's live GPS position, so share the link with that in mind.
+
+The free plan allows 60 CPU minutes a day and sleeps when idle, so the first load after a quiet
+period takes a few seconds. Each open tab with live updates on polls every 10 seconds, so close
+spare tabs during long flights.
+
+One-time setup, in PowerShell, signed in with `az login`:
+
+1. Create the app registration used for sign-in. No client secret is needed.
+
+   ```powershell
+   $dashHost = "lorags-dash.azurewebsites.net"   # <PROJECT_NAME>-dash.azurewebsites.net
+   $appId = az ad app create --display-name "LoRa Ground Station Dashboard" `
+     --sign-in-audience AzureADMyOrg `
+     --web-redirect-uris "https://$dashHost/.auth/login/aad/callback" `
+     --enable-id-token-issuance true --query appId -o tsv
+   az ad sp create --id $appId
+   $appId
+   ```
+
+2. Add the printed client ID as the GitHub repo variable `DASHBOARD_AUTH_CLIENT_ID` (and in
+   `azure/.env` for local deployments), then run the deploy workflow. The dashboard isn't
+   deployed until this variable is set.
+
+To limit the dashboard to specific people instead, turn on assignment and add them in the Azure
+portal under **Microsoft Entra ID** > **Enterprise applications** > **LoRa Ground Station
+Dashboard** > **Users and groups**:
+
+```powershell
+az ad sp update --id <DASHBOARD_AUTH_CLIENT_ID> --set appRoleAssignmentRequired=true
+```
 
 The underlying table can also be queried directly (requires the same Table Data Reader role):
 
@@ -116,7 +156,7 @@ entities = table.query_entities("PartitionKey eq 'hab'")
 
 4. **GitHub repo settings** (Settings > Secrets and variables > Actions):
    - Secrets: `AZURE_CLIENT_ID` (`az identity show -g $rg -n id-github-deploy --query clientId -o tsv`), `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`
-   - Variables: `AZURE_RESOURCE_GROUP` (optional: `DATA_READER_OBJECT_ID` = your `az ad signed-in-user show --query id -o tsv`, `AZURE_LOCATION`, `PROJECT_NAME`, `IOTHUB_SKU`)
+   - Variables: `AZURE_RESOURCE_GROUP` (optional: `DATA_READER_OBJECT_ID` = your `az ad signed-in-user show --query id -o tsv`, `DASHBOARD_AUTH_CLIENT_ID` from [Hosted dashboard](#hosted-dashboard), `AZURE_LOCATION`, `PROJECT_NAME`, `IOTHUB_SKU`)
 5. **Deploy** by pushing to `main` or running the workflow manually.
 
 ## Deploying from your machine

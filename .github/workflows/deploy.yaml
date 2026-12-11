@@ -1,6 +1,6 @@
 name: Deploy Azure resources
 
-# Deploys azure/infra/cloud_resources.bicep, registers the IoT Hub devices, and publishes azure/functions.
+# Deploys azure/infra/cloud_resources.bicep, registers the IoT Hub devices, and publishes azure/functions and azure/dashboard.
 # One-time setup (OIDC identity, repo secrets/variables) is described in azure/README.md.
 
 on:
@@ -25,6 +25,7 @@ env:
   PROJECT_NAME: ${{ vars.PROJECT_NAME || 'lorags' }}
   IOTHUB_SKU: ${{ vars.IOTHUB_SKU || 'F1' }}
   DATA_READER_OBJECT_ID: ${{ vars.DATA_READER_OBJECT_ID }}
+  DASHBOARD_AUTH_CLIENT_ID: ${{ vars.DASHBOARD_AUTH_CLIENT_ID }}
 
 jobs:
   infrastructure:
@@ -32,6 +33,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       functionAppName: ${{ steps.deploy.outputs.functionAppName }}
+      dashboardAppName: ${{ steps.deploy.outputs.dashboardAppName }}
     steps:
       - uses: actions/checkout@v4
 
@@ -59,6 +61,7 @@ jobs:
             --query properties.outputs --output json)
           {
             echo "functionAppName=$(jq -r '.functionAppName.value' <<< "$outputs")"
+            echo "dashboardAppName=$(jq -r '.dashboardAppName.value' <<< "$outputs")"
             echo "iotHubName=$(jq -r '.iotHubName.value' <<< "$outputs")"
             echo "groundStationDeviceId=$(jq -r '.deviceIds.value.groundStation' <<< "$outputs")"
             echo "habDeviceId=$(jq -r '.deviceIds.value.hab' <<< "$outputs")"
@@ -101,3 +104,26 @@ jobs:
           package: azure/functions
           sku: flexconsumption
           remote-build: true
+
+  dashboard:
+    name: Deploy dashboard
+    needs: infrastructure
+    # The dashboard is only provisioned once DASHBOARD_AUTH_CLIENT_ID is set (see azure/README.md).
+    if: needs.infrastructure.outputs.dashboardAppName != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # App Service installs requirements.txt during deployment (SCM_DO_BUILD_DURING_DEPLOYMENT).
+      - name: Deploy to App Service
+        uses: azure/webapps-deploy@v3
+        with:
+          app-name: ${{ needs.infrastructure.outputs.dashboardAppName }}
+          package: azure/dashboard
