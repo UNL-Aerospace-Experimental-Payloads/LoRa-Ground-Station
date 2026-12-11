@@ -43,7 +43,9 @@ The Flask dashboard in [`dashboard/`](dashboard/) reads the `hab` partition with
 `DefaultAzureCredential`; it does not use storage account keys. It shows the latest session,
 live sensor charts and GPS track, lets you browse sessions from the selected history window,
 and exports the selected session's stored table rows as CSV. Queries are limited to seven days
-and 20,000 rows per request.
+and 20,000 rows per request. The GPS flight track is interactive (pan, zoom, and click fixes for
+details); it uses OpenStreetMap tiles. Tile requests reveal the viewed map area to OpenStreetMap,
+but telemetry records are not sent to the map provider.
 
 1. Copy `azure/example.env` to `azure/.env` and set `TELEMETRY_TABLE_ENDPOINT` and
    `TELEMETRY_TABLE_NAME` from the deployment outputs.
