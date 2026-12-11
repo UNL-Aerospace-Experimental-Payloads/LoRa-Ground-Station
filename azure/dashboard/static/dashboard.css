@@ -56,6 +56,10 @@ select:disabled { opacity: 0.65; }
 .panel-heading { align-items: flex-start; margin-bottom: 8px; }
 .chart-unit, .record-count { color: #94a4b1; font-size: 0.76rem; }
 canvas { display: block; width: 100%; height: 220px; }
+.flight-map { position: relative; z-index: 0; width: 100%; height: 360px; overflow: hidden; border-radius: 8px; background: #dce5e7; color: #23313b; }
+.map-empty { position: absolute; z-index: 500; top: 50%; left: 50%; width: max-content; max-width: calc(100% - 32px); margin: 0; padding: 10px 14px; transform: translate(-50%, -50%); border: 1px solid #283642; border-radius: 8px; background: rgba(16, 24, 32, 0.9); color: #e8edf1; font-size: 0.82rem; text-align: center; pointer-events: none; }
+.map-empty[hidden] { display: none; }
+.flight-map .leaflet-control-attribution { font-size: 10px; }
 .records-panel { margin-top: 14px; overflow: hidden; }
 .records-heading { margin: 0; padding: 18px; }
 .table-wrap { overflow-x: auto; }
@@ -85,4 +89,5 @@ footer { padding: 17px 2px 0; color: #71818d; font-size: 0.73rem; }
   .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .position-card { grid-column: span 2; }
   .chart-grid { grid-template-columns: minmax(0, 1fr); }
+  .flight-map { height: 300px; }
 }

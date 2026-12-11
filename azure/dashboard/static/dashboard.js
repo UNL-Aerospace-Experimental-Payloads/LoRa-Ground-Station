@@ -8,6 +8,31 @@ const notice = document.getElementById("notice");
 let selectedSession = new URLSearchParams(window.location.search).get("session_id");
 let lastRecords = [];
 let loading = false;
+let flightMap = null;
+let flightTrackLayer = null;
+let openStreetMapTiles = null;
+let lastMapSession = null;
+let mapHadPoints = false;
+
+function initializeMap() {
+  const mapElement = document.getElementById("flight-map");
+  if (!window.L) {
+    document.getElementById("map-empty").textContent =
+      "Map library unavailable. Check your internet connection and reload.";
+    return;
+  }
+
+  flightMap = L.map(mapElement, { scrollWheelZoom: true }).setView([39.5, -98.35], 4);
+  openStreetMapTiles = L.tileLayer(
+    "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    {
+      maxZoom: 19,
+      attribution:
+        '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
+    },
+  );
+  flightTrackLayer = L.layerGroup().addTo(flightMap);
+}
 
 function displayNumber(value, decimals = 1) {
   if (typeof value !== "number" || !Number.isFinite(value)) return "—";
@@ -163,58 +188,104 @@ function drawLineChart(canvasId, records, property, color, unit) {
   context.fillText(new Date(end).toLocaleTimeString(), right, height - 8);
 }
 
-function drawTrack(records) {
-  const canvas = document.getElementById("chart-track");
-  const bounds = canvas.getBoundingClientRect();
-  const width = Math.max(1, bounds.width);
-  const height = Math.max(1, bounds.height);
-  const ratio = window.devicePixelRatio || 1;
-  canvas.width = Math.round(width * ratio);
-  canvas.height = Math.round(height * ratio);
-  const context = canvas.getContext("2d");
-  context.scale(ratio, ratio);
-  context.clearRect(0, 0, width, height);
+function createTrackPopup(record) {
+  const popup = document.createElement("div");
+  const title = document.createElement("strong");
+  title.textContent = `${record.packet_kind} · seq ${record.sequence ?? "—"}`;
+  popup.append(title);
+  const details = [
+    `Time: ${displayTime(record.timestamp || record.enqueued_at)}`,
+    `Position: ${record.latitude.toFixed(6)}, ${record.longitude.toFixed(6)}`,
+    `Altitude: ${displayNumber(record.altitude_m, 1)} m`,
+  ];
+  for (const detail of details) {
+    const line = document.createElement("div");
+    line.textContent = detail;
+    popup.append(line);
+  }
+  return popup;
+}
+
+function drawTrack(records, sessionId) {
+  const emptyMessage = document.getElementById("map-empty");
+  const countLabel = document.getElementById("map-point-count");
   const points = records.filter(
-    (record) => Number.isFinite(record.latitude) && Number.isFinite(record.longitude),
+    (record) =>
+      Number.isFinite(record.latitude) &&
+      Number.isFinite(record.longitude) &&
+      record.latitude >= -90 &&
+      record.latitude <= 90 &&
+      record.longitude >= -180 &&
+      record.longitude <= 180,
   );
-  context.font = "12px system-ui, sans-serif";
-  context.fillStyle = "#81909d";
-  if (points.length === 0) {
-    context.textAlign = "center";
-    context.fillText("No GPS fixes for this session", width / 2, height / 2);
+
+  countLabel.textContent = `${points.length.toLocaleString()} GPS fix${points.length === 1 ? "" : "es"}`;
+  if (!flightMap || !flightTrackLayer || !openStreetMapTiles) {
     return;
   }
 
-  const padding = 22;
-  const latitudes = points.map((point) => point.latitude);
-  const longitudes = points.map((point) => point.longitude);
-  const minLat = Math.min(...latitudes);
-  const maxLat = Math.max(...latitudes);
-  const minLon = Math.min(...longitudes);
-  const maxLon = Math.max(...longitudes);
-  const x = (longitude) =>
-    padding + (maxLon === minLon ? 0.5 : (longitude - minLon) / (maxLon - minLon)) * (width - 2 * padding);
-  const y = (latitude) =>
-    height - padding - (maxLat === minLat ? 0.5 : (latitude - minLat) / (maxLat - minLat)) * (height - 2 * padding);
+  flightTrackLayer.clearLayers();
+  if (points.length === 0) {
+    emptyMessage.textContent = "No GPS fixes for this session and time window.";
+    emptyMessage.hidden = false;
+    if (flightMap.hasLayer(openStreetMapTiles)) {
+      flightMap.removeLayer(openStreetMapTiles);
+    }
+    lastMapSession = sessionId;
+    mapHadPoints = false;
+    return;
+  }
+  emptyMessage.hidden = true;
+  if (!flightMap.hasLayer(openStreetMapTiles)) {
+    openStreetMapTiles.addTo(flightMap);
+  }
 
-  context.strokeStyle = "#3e9fbd";
-  context.lineWidth = 2;
-  context.lineJoin = "round";
-  context.beginPath();
-  points.forEach((point, index) => {
-    if (index === 0) context.moveTo(x(point.longitude), y(point.latitude));
-    else context.lineTo(x(point.longitude), y(point.latitude));
-  });
-  context.stroke();
-  context.fillStyle = "#f4b942";
-  context.beginPath();
-  context.arc(x(points[points.length - 1].longitude), y(points[points.length - 1].latitude), 5, 0, Math.PI * 2);
-  context.fill();
-  context.fillStyle = "#81909d";
-  context.textAlign = "left";
-  context.fillText(`${minLat.toFixed(4)}°`, 6, height - 6);
-  context.textAlign = "right";
-  context.fillText(`${maxLat.toFixed(4)}°`, width - 6, 14);
+  const latLngs = points.map((point) => [point.latitude, point.longitude]);
+  const route = L.polyline(latLngs, {
+    color: "#1688a5",
+    weight: 4,
+    opacity: 0.9,
+  }).addTo(flightTrackLayer);
+
+  const markerLimit = 200;
+  const markerStride = Math.max(1, Math.ceil(points.length / markerLimit));
+  for (let index = 0; index < points.length; index += markerStride) {
+    const point = points[index];
+    L.circleMarker([point.latitude, point.longitude], {
+      radius: index === 0 ? 6 : 4,
+      color: index === 0 ? "#176b46" : "#126b83",
+      fillColor: index === 0 ? "#66c596" : "#55b7d1",
+      fillOpacity: 0.95,
+      weight: 2,
+    })
+      .bindPopup(createTrackPopup(point))
+      .addTo(flightTrackLayer);
+  }
+
+  const lastPoint = points[points.length - 1];
+  if ((points.length - 1) % markerStride !== 0) {
+    L.circleMarker([lastPoint.latitude, lastPoint.longitude], {
+      radius: 7,
+      color: "#8a6216",
+      fillColor: "#f4b942",
+      fillOpacity: 1,
+      weight: 2,
+    })
+      .bindPopup(createTrackPopup(lastPoint))
+      .addTo(flightTrackLayer);
+  }
+  route.bindPopup(createTrackPopup(lastPoint));
+
+  const shouldFit = sessionId !== lastMapSession || !mapHadPoints;
+  if (shouldFit) {
+    if (points.length === 1) {
+      flightMap.setView(latLngs[0], 14);
+    } else {
+      flightMap.fitBounds(route.getBounds(), { padding: [28, 28], maxZoom: 14 });
+    }
+  }
+  lastMapSession = sessionId;
+  mapHadPoints = true;
 }
 
 function renderRecords(records) {
@@ -254,7 +325,7 @@ function renderRecords(records) {
   drawLineChart("chart-altitude", records, "altitude_m", "#f4b942", "m");
   drawLineChart("chart-temperature", records, "temperature_c", "#ef786a", "°C");
   drawLineChart("chart-pressure", records, "pressure_hpa", "#55b7d1", "hPa");
-  drawTrack(records);
+  drawTrack(records, selectedSession);
 }
 
 async function loadTelemetry() {
@@ -318,10 +389,14 @@ sessionSelect.addEventListener("change", () => {
 liveToggle.addEventListener("change", () => {
   if (liveToggle.checked) loadTelemetry();
 });
-window.addEventListener("resize", () => renderRecords(lastRecords));
+window.addEventListener("resize", () => {
+  renderRecords(lastRecords);
+  if (flightMap) window.setTimeout(() => flightMap.invalidateSize(), 100);
+});
 window.setInterval(() => {
   if (liveToggle.checked) loadTelemetry();
 }, 10_000);
 
 updateExportLink();
+initializeMap();
 loadTelemetry();
