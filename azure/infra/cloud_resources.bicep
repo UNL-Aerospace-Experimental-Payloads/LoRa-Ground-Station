@@ -1,4 +1,4 @@
-metadata description = 'Cloud resources for the LoRa HAB ground station: IoT Hub, Table Storage for telemetry, and a Flex Consumption Python Function App.'
+metadata description = 'Cloud resources for the LoRa HAB ground station: IoT Hub, Table Storage for telemetry, a Flex Consumption Python Function App, and the telemetry dashboard web app.'
 
 targetScope = 'resourceGroup'
 
@@ -33,7 +33,10 @@ param deviceIds deviceIdsType = {
   hab: 'hab-teensy41'
 }
 
-@description('Python version for the Function App.')
+@description('Client (application) ID of the Entra app registration used to sign in to the telemetry dashboard. The dashboard web app is only deployed when this is set, so it is never exposed without sign-in.')
+param dashboardAuthClientId string = ''
+
+@description('Python version for the Function App and the dashboard web app.')
 param pythonVersion string = '3.12'
 
 param tags { *: string } = {
@@ -46,6 +49,8 @@ var functionAppName = '${projectName}-func'
 var storageAccountName = '${projectName}st'
 var deploymentContainerName = 'app-package'
 var telemetryTableName = 'Telemetry'
+var deployDashboard = !empty(dashboardAuthClientId)
+var dashboardAppName = '${projectName}-dash'
 
 var roleIds = {
   iotHubDataContributor: '4fc6c259-987e-4a07-842e-c321cc9d413f'
@@ -318,6 +323,93 @@ resource dataReaderTableRole 'Microsoft.Authorization/roleAssignments@2022-04-01
   }
 }
 
+// Telemetry dashboard: the Flask app in azure/dashboard on a free Linux App Service plan.
+// Static Web Apps would be the usual choice, but none of its regions are allowed by this subscription's region policy.
+resource dashboardPlan 'Microsoft.Web/serverfarms@2024-11-01' = if (deployDashboard) {
+  name: '${projectName}-dash-plan'
+  location: location
+  tags: tags
+  kind: 'linux'
+  sku: {
+    name: 'F1'
+    tier: 'Free'
+  }
+  properties: {
+    reserved: true
+  }
+}
+
+resource dashboardApp 'Microsoft.Web/sites@2024-11-01' = if (deployDashboard) {
+  name: dashboardAppName
+  location: location
+  tags: tags
+  kind: 'app,linux'
+  identity: {
+    type: 'SystemAssigned'
+  }
+  properties: {
+    serverFarmId: dashboardPlan.id
+    httpsOnly: true
+    siteConfig: {
+      linuxFxVersion: 'PYTHON|${pythonVersion}'
+      minTlsVersion: '1.2'
+      ftpsState: 'Disabled'
+      appCommandLine: 'gunicorn --bind=0.0.0.0 --timeout 120 app:app'
+      appSettings: [
+        {
+          name: 'SCM_DO_BUILD_DURING_DEPLOYMENT'
+          value: 'true'
+        }
+        {
+          name: 'TELEMETRY_TABLE_ENDPOINT'
+          value: storage.properties.primaryEndpoints.table
+        }
+        {
+          name: 'TELEMETRY_TABLE_NAME'
+          value: telemetryTableName
+        }
+      ]
+    }
+  }
+}
+
+// App Service Authentication: every request must be signed in with an account from this tenant.
+// No client secret is configured, so sign-in uses ID tokens; the app registration must allow ID token issuance.
+// Access is limited to specific people with "Assignment required" on the app's enterprise application (see azure/README.md).
+resource dashboardAuth 'Microsoft.Web/sites/config@2024-11-01' = if (deployDashboard) {
+  parent: dashboardApp
+  name: 'authsettingsV2'
+  properties: {
+    platform: {
+      enabled: true
+    }
+    globalValidation: {
+      requireAuthentication: true
+      unauthenticatedClientAction: 'RedirectToLoginPage'
+      redirectToProvider: 'azureactivedirectory'
+    }
+    identityProviders: {
+      azureActiveDirectory: {
+        enabled: true
+        registration: {
+          clientId: dashboardAuthClientId
+          openIdIssuer: '${environment().authentication.loginEndpoint}${tenant().tenantId}/v2.0'
+        }
+      }
+    }
+  }
+}
+
+resource dashboardTableRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (deployDashboard) {
+  name: guid(storage.id, dashboardAppName, roleIds.storageTableDataReader)
+  scope: storage
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleIds.storageTableDataReader)
+    principalId: dashboardApp!.identity.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
 output iotHubName string = iotHub.name
 output iotHubHostName string = iotHub.properties.hostName
 output functionAppName string = functionApp.name
@@ -325,3 +417,5 @@ output functionAppHostName string = functionApp.properties.defaultHostName
 output telemetryTableEndpoint string = storage.properties.primaryEndpoints.table
 output telemetryTableName string = telemetryTableName
 output deviceIds deviceIdsType = deviceIds
+output dashboardAppName string = deployDashboard ? dashboardAppName : ''
+output dashboardUrl string = deployDashboard ? 'https://${dashboardAppName}.azurewebsites.net' : ''
